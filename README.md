@@ -144,7 +144,7 @@ stscli post publish first-post
 stscli media upload photo.jpg   # prints a ready Markdown reference
 ```
 
-Posts are drafts without `--publish`. Editing a published post changes it live immediately; there is no revision history. Slugs derive from titles — pass `--slug` when derivation fails. Every command takes `--blog <id|slug>` to act on another blog.
+Posts are drafts without `--publish` or `--at`. Schedule a draft with `stscli post publish first-post --at 2030-07-01T14:30:00+03:00`, or pass `--at` to `post new` or `post create`. `post unpublish` cancels a schedule or withdraws a published post. Editing a published post changes it live immediately; there is no revision history. Slugs derive from titles — pass `--slug` when derivation fails. Every command takes `--blog <id|slug>` to act on another blog.
 
 The default server is `https://statesu.com`; self-hosted deployments pass `--server https://your-host`. The legacy `statesu-cli` binary remains available and shares the same saved settings.
 

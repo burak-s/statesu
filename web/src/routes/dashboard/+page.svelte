@@ -152,13 +152,49 @@
 	}
 
 	// Posts ------------------------------------------------------------------
-	/** @type {{ id: string, slug: string, title: string, content_markdown: string, status: string, published_at: number|null, deleted_warned?: boolean }[]} */
+	/** @typedef {{ id: string, slug: string, title: string, content_markdown: string, status: string, published_at: number|null, scheduled_at: number|null, deleted_warned?: boolean }} Post */
+	/** @type {Post[]} */
 	let posts = $state([]);
 	let postsError = $state('');
-	/** @type {{ id: null|string, slug: string, title: string, content_markdown: string, status: string, published_at?: number|null } | null} */
+	/** @type {{ id: null|string, slug: string, title: string, content_markdown: string, status: string, originalSchedule: number|null, schedule: boolean, localTime: string } | null} */
 	let editor = $state(null);
 	let editorError = $state('');
+	let editorNotice = $state('');
 	let busy = $state(false);
+	// Keep the local year at four digits even at UTC+14 (matches the API).
+	const MAX_SCHEDULED_AT = 253_402_214_399;
+
+	$effect(() => {
+		const blogId = selectedBlogId;
+		if (!blogId || view !== 'posts' || busy) return;
+		const nextSchedule = Math.min(...posts.map((post) => post.scheduled_at ?? Infinity));
+		if (nextSchedule === Infinity) return;
+		let active = true;
+		let pending = false;
+		// Refresh after a due time without discarding the user's edits.
+		async function refreshDuePosts() {
+			if (pending || document.hidden || Date.now() < nextSchedule * 1000) return;
+			pending = true;
+			const result = await request(`/blogs/${blogId}/posts`);
+			pending = false;
+			if (!active || busy || blogId !== selectedBlogId || view !== 'posts') return;
+			if (!result.ok) {
+				signedOut(result);
+				return;
+			}
+			posts = result.data.items;
+			if (editor?.id && posts.some((post) => post.id === editor?.id && post.status === 'published')) {
+				markEditorPublished();
+			}
+		}
+		const timer = setInterval(refreshDuePosts, 15_000);
+		document.addEventListener('visibilitychange', refreshDuePosts);
+		return () => {
+			active = false;
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', refreshDuePosts);
+		};
+	});
 
 	// Post data --------------------------------------------------------------
 	const MAX_IMPORT_FILES = 50;
@@ -849,42 +885,86 @@
 	}
 
 	function startDraftPost() {
-		editorError = '';
-		editor = { id: null, slug: '', title: '', content_markdown: '', status: 'draft' };
+		editorError = editorNotice = '';
+		editor = { id: null, slug: '', title: '', content_markdown: '', status: 'draft', originalSchedule: null, schedule: false, localTime: '' };
 	}
 
-	/** @param {{ id: string, slug: string, title: string, content_markdown: string, status: string, published_at: number|null, deleted_warned?: boolean }} post */
+	/** @param {number} unixSeconds */
+	function localDateTime(unixSeconds) {
+		const date = new Date(unixSeconds * 1000);
+		return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+	}
+
+	/** @param {Post} post */
 	function startEditPost(post) {
-		editorError = '';
+		editorError = editorNotice = '';
 		editor = {
 			id: post.id,
 			slug: post.slug,
 			title: post.title,
 			content_markdown: post.content_markdown,
 			status: post.status,
-			published_at: post.published_at
+			originalSchedule: post.scheduled_at ?? null,
+			schedule: post.scheduled_at != null,
+			localTime: post.scheduled_at != null ? localDateTime(post.scheduled_at) : ''
 		};
+	}
+
+	function markEditorPublished() {
+		if (!editor || editor.status !== 'draft') return;
+		editor.status = 'published';
+		editor.schedule = false;
+		editor.originalSchedule = null;
+		editor.localTime = '';
+		editorError = '';
+		editorNotice = 'This post was published while you were editing. The schedule can no longer be changed. Saving now updates the live post.';
 	}
 
 	async function saveEditor() {
 		if (!editor) return;
+		const currentEditor = editor;
 		editorError = '';
+		/** @type {number|null|undefined} */
+		let scheduled_at;
+		if (editor.schedule) {
+			// Don't round an untouched API schedule or re-interpret it during a DST overlap.
+			if (editor.originalSchedule == null || editor.localTime !== localDateTime(editor.originalSchedule)) {
+				const seconds = Math.floor(new Date(editor.localTime).getTime() / 1000);
+				if (!Number.isFinite(seconds) || seconds * 1000 <= Date.now() || seconds > MAX_SCHEDULED_AT) {
+					editorError = 'Choose a future date and time no later than December 30, 9999 at 23:59:59 UTC.';
+					return;
+				}
+				if (localDateTime(seconds) !== editor.localTime) {
+					editorError = 'That time does not exist in your time zone. Choose a different time.';
+					return;
+				}
+				scheduled_at = seconds;
+			}
+		} else if (editor.originalSchedule != null) {
+			scheduled_at = null;
+		}
+		const blogId = selectedBlogId;
 		busy = true;
 		const path = editor.id
-			? `/blogs/${selectedBlogId}/posts/${editor.id}`
-			: `/blogs/${selectedBlogId}/posts`;
-		const body = editor.id
-			? { slug: editor.slug.trim(), title: editor.title, content_markdown: editor.content_markdown }
-			: {
-					slug: editor.slug.trim(),
-					title: editor.title,
-					content_markdown: editor.content_markdown,
-					status: editor.status
-				};
+			? `/blogs/${blogId}/posts/${editor.id}`
+			: `/blogs/${blogId}/posts`;
+		const if_draft = editor.id && editor.status === 'draft' ? true : undefined;
+		const body = { slug: editor.slug.trim(), title: editor.title, content_markdown: editor.content_markdown, scheduled_at, if_draft };
 		const result = await request(path, { method: editor.id ? 'PATCH' : 'POST', body });
 		busy = false;
 		if (!result.ok) {
-			if (signedOut(result)) return;
+			if (signedOut(result) || editor !== currentEditor) return;
+			if (if_draft && result.status === 409 && result.error === 'post is already published') {
+				markEditorPublished();
+				if (blogId) {
+					const refreshed = await request(`/blogs/${blogId}/posts`);
+					if (!busy && selectedBlogId === blogId) {
+						if (refreshed.ok) posts = refreshed.data.items;
+						else signedOut(refreshed);
+					}
+				}
+				return;
+			}
 			editorError = result.error;
 			return;
 		}
@@ -892,7 +972,7 @@
 		await selectBlog(selectedBlogId);
 	}
 
-	/** @param {{ id: string, slug: string, title: string, content_markdown: string, status: string, published_at: number|null, deleted_warned?: boolean }} post */
+	/** @param {Post} post */
 	async function togglePublish(post) {
 		busy = true;
 		const result = await request(`/blogs/${selectedBlogId}/posts/${post.id}`, {
@@ -908,7 +988,7 @@
 		await selectBlog(selectedBlogId);
 	}
 
-	/** @param {{ id: string, slug: string, title: string, content_markdown: string, status: string, published_at: number|null, deleted_warned?: boolean }} post */
+	/** @param {Post} post */
 	async function deletePost(post) {
 		if (!post.deleted_warned) {
 			post.deleted_warned = true;
@@ -1262,17 +1342,23 @@
 						{:else}
 							<div class="table-scroll">
 								<table>
-									<thead><tr><th scope="col">Post</th><th scope="col">Status</th><th scope="col">Published</th><th scope="col">Actions</th></tr></thead>
+									<thead><tr><th scope="col">Post</th><th scope="col">Status</th><th scope="col">Publication time</th><th scope="col">Actions</th></tr></thead>
 									<tbody>
 										{#each posts as post (post.id)}
 											<tr>
 												<td><button type="button" class="link post-title" onclick={() => startEditPost(post)}>{post.title}</button><code class="post-slug">/{post.slug}</code></td>
-												<td><span class="pill" class:published={post.status === 'published'}>{post.status}</span></td>
-												<td>{formatTimestamp(post.published_at)}</td>
+												<td><span class="pill" class:published={post.status === 'published'}>{post.scheduled_at != null ? 'Scheduled' : post.status}</span></td>
+												<td>
+													{#if post.scheduled_at != null}
+														{new Date(post.scheduled_at * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })} (local)
+													{:else}
+														{formatTimestamp(post.published_at)}{post.published_at != null ? ' UTC' : ''}
+													{/if}
+												</td>
 												<td class="actions">
 													<button type="button" class="link" onclick={() => startEditPost(post)}>Edit</button>
 													<button type="button" class="link" onclick={() => togglePublish(post)} disabled={busy}>
-														{post.status === 'published' ? 'Withdraw' : 'Publish'}
+														{post.status === 'published' ? 'Withdraw' : post.scheduled_at != null ? 'Publish now' : 'Publish'}
 													</button>
 													<button type="button" class="link" onclick={() => deletePost(post)}>Delete</button>
 												</td>
@@ -1328,8 +1414,19 @@
 											<div class="statesu-body">{@html previewHtml}</div>
 										</div>
 									{/if}
+									{#if editorNotice}<p class="note" role="status">{editorNotice}</p>{/if}
+									{#if editor.status === 'draft'}
+										<label class="check"><input type="checkbox" bind:checked={editor.schedule} /> Publish later</label>
+										{#if editor.schedule}
+											<div>
+												<label for="post-scheduled-at">Publication date and time</label>
+												<input id="post-scheduled-at" type="datetime-local" bind:value={editor.localTime} required aria-describedby="post-schedule-help" />
+												<p id="post-schedule-help" class="field-help">Time zone: {Intl.DateTimeFormat().resolvedOptions().timeZone}. The post stays private until publication.{editor.originalSchedule != null ? ' Uncheck “Publish later” and save to cancel the schedule.' : ''}</p>
+											</div>
+										{/if}
+									{/if}
 									<div class="row">
-										<button type="submit" disabled={busy || uploading || !!deletingMediaId}>{busy ? 'Saving…' : editor.id ? 'Save changes' : 'Create draft'}</button>
+										<button type="submit" disabled={busy || uploading || !!deletingMediaId}>{busy ? 'Saving…' : editorNotice ? 'Save live changes' : editor.id ? 'Save changes' : editor.schedule ? 'Schedule post' : 'Create draft'}</button>
 										<button type="button" class="link" onclick={() => (editor = null)}>Cancel</button>
 									</div>
 											<div class="media-list">
@@ -1493,7 +1590,7 @@
 				<div class="view data-view">
 					<section class="panel" aria-labelledby="export-posts-heading">
 						<h2 id="export-posts-heading">Export posts</h2>
-						<p>Download a ZIP with one Markdown file per draft or published post, grouped by blog. Deleted posts, image files and blog settings aren’t included. Existing image links stay in the Markdown.</p>
+						<p>Download a ZIP with one Markdown file per post, grouped by blog. Pending publication times are included. Deleted posts, image files and blog settings aren’t included. Existing image links stay in the Markdown.</p>
 						<div><button type="button" onclick={() => downloadExport('posts')} disabled={exporting !== null}>{exporting === 'posts' ? 'Preparing download…' : 'Download Markdown ZIP'}</button></div>
 						{#if postsExportError}<p class="error" role="alert">{postsExportError}</p>{/if}
 					</section>
@@ -1513,7 +1610,7 @@
 						{#if !blogs.length}
 							<p>Create a blog in <button type="button" class="link" onclick={() => openView('blogs')}>Blogs</button> before importing posts.</p>
 						{:else}
-							<p>Choose up to {MAX_IMPORT_FILES} UTF-8 Markdown files and review their titles and slugs. Unzip exports before importing. Imports create new drafts without overwriting posts or restoring publication dates.</p>
+							<p>Choose up to {MAX_IMPORT_FILES} UTF-8 Markdown files and review their titles and slugs. Unzip exports before importing. Imports create new drafts without overwriting posts or restoring publication dates or schedules.</p>
 							<div class="stack">
 								<label for="import-blog">Import drafts into</label>
 								<select id="import-blog" value={importTarget} onchange={(event) => (importBlogId = event.currentTarget.value)} disabled={importBusy || importedCount > 0}>

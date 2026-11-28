@@ -46,6 +46,8 @@ pub struct Post {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<i64>,
 }
 
 /// Named styling variant as the server reports it; `appearance` carries the
@@ -85,6 +87,10 @@ pub struct Patch {
     pub content_markdown: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<Option<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_draft: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -94,11 +100,13 @@ struct CreateBlogBody<'a> {
 }
 
 #[derive(Debug, Serialize)]
-struct CreatePostBody<'a> {
-    slug: &'a str,
-    title: &'a str,
-    content_markdown: &'a str,
-    status: Option<&'a str>,
+pub(super) struct CreatePostBody<'a> {
+    pub slug: &'a str,
+    pub title: &'a str,
+    pub content_markdown: &'a str,
+    pub status: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<i64>,
 }
 
 /// Typed REST client. Only the responses the CLI consumes are typed; extra
@@ -314,10 +322,7 @@ impl Api {
         &self,
         pat: &str,
         blog_id: &str,
-        slug: &str,
-        title: &str,
-        content_markdown: &str,
-        status: Option<&str>,
+        body: &CreatePostBody<'_>,
     ) -> Result<Post, CliError> {
         self.json_ok(
             self.request(
@@ -325,12 +330,7 @@ impl Api {
                 &format!("/blogs/{blog_id}/posts"),
                 Some(pat),
             )
-            .json(&CreatePostBody {
-                slug,
-                title,
-                content_markdown,
-                status,
-            })
+            .json(body)
             .send()
             .await?,
         )

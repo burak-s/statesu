@@ -51,6 +51,26 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let listener = tokio::net::TcpListener::bind(&app.state.config.addr).await?;
+    let posts = app.state.posts.clone();
+    let (stop_publisher, mut stopped) = tokio::sync::oneshot::channel();
+    let publisher = tokio::spawn(async move {
+        // The first tick is immediate, including after a restart.
+        let mut ticks = tokio::time::interval(Duration::from_secs(15));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut stopped => break,
+                _ = ticks.tick() => {}
+            }
+            // An in-flight database update completes before the next select.
+            match posts.publish_due().await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "published scheduled posts"),
+                Err(err) => tracing::error!(%err, "scheduled post publication failed"),
+            }
+        }
+    });
     tracing::info!(addr = %app.state.config.addr, "statesu listening");
 
     let server = axum::serve(
@@ -59,9 +79,15 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
             .clone()
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal());
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = stop_publisher.send(());
+    });
     if let Err(err) = server.await {
         tracing::error!(error = %err, "server error");
+    }
+    if let Err(err) = publisher.await {
+        tracing::error!(%err, "publisher task failed");
     }
     // Drain idle pool connections so SQLite checkpoints cleanly on close.
     app.close_database().await;

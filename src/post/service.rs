@@ -13,6 +13,8 @@ use uuid::Uuid;
 /// updates from exhausting storage.
 pub const MAX_TITLE_BYTES: usize = 256;
 pub const MAX_CONTENT_BYTES: usize = 256 * 1024;
+// 9999-12-30 23:59:59 UTC keeps the local year within four digits even at UTC+14.
+pub(crate) const MAX_SCHEDULED_AT: i64 = 253_402_214_399;
 
 /// Per-user stored-content quotas, enforced over every blog the user owns and
 /// every stored row, including drafts and soft-deleted posts. Both are set in
@@ -28,6 +30,7 @@ pub struct CreatePostRequest {
     pub title: String,
     pub content_markdown: String,
     pub status: Option<String>,
+    pub scheduled_at: Option<i64>,
 }
 
 /// Strict JSON request body for patching a post; absent fields stay
@@ -39,6 +42,18 @@ pub struct UpdatePostRequest {
     pub title: Option<String>,
     pub content_markdown: Option<String>,
     pub status: Option<String>,
+    // Omitted keeps the schedule; explicit null cancels it.
+    #[serde(default, deserialize_with = "deserialize_schedule")]
+    pub scheduled_at: Option<Option<i64>>,
+    /// Reject the entire patch if the post went live since the client read it.
+    #[serde(default)]
+    pub if_draft: bool,
+}
+
+fn deserialize_schedule<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<i64>>, D::Error> {
+    serde::Deserialize::deserialize(deserializer).map(Some)
 }
 
 /// Wire shape for management responses.
@@ -54,6 +69,7 @@ pub struct PostResponse {
     pub created_at: i64,
     pub updated_at: i64,
     pub published_at: Option<i64>,
+    pub scheduled_at: Option<i64>,
 }
 
 /// Wire shape for public delivery responses: no management fields.
@@ -102,7 +118,8 @@ impl PostService {
         }
     }
 
-    /// Creates a draft by default; `status: "published"` publishes now.
+    /// Creates a draft by default; `scheduled_at` queues it for future
+    /// publication and `status: "published"` publishes it now.
     pub async fn create(
         &self,
         author_id: Uuid,
@@ -115,6 +132,9 @@ impl PostService {
         let content = valid_content(&request.content_markdown)?;
         let status = valid_status(request.status.as_deref())?;
         let now = self.clock.now();
+        if let Some(at) = request.scheduled_at {
+            validate_schedule(at, now, status)?;
+        }
         let id = Uuid::now_v7();
         self.posts
             .insert_with_quota(
@@ -126,6 +146,7 @@ impl PostService {
                     title: &title,
                     content_markdown: &content,
                     status,
+                    scheduled_at: request.scheduled_at,
                     now,
                 },
                 &author_id,
@@ -144,6 +165,7 @@ impl PostService {
             created_at: now,
             updated_at: now,
             published_at: (status == STATUS_PUBLISHED).then_some(now),
+            scheduled_at: request.scheduled_at,
         })
     }
 
@@ -204,33 +226,46 @@ impl PostService {
     ) -> Result<PostResponse, Error> {
         let blog = self.owned_blog(owner_id, blog_id_param).await?;
         let post_id = parse_uuid_v7(post_id_param)?;
-        let mut row = self
+        // Normalize/validate fields before entering SQLite's write transaction.
+        let slug = request.slug.as_deref().map(valid_slug_field).transpose()?;
+        let title = request.title.as_deref().map(valid_title).transpose()?;
+        let content = request
+            .content_markdown
+            .as_deref()
+            .map(valid_content)
+            .transpose()?;
+        let status = request
+            .status
+            .as_deref()
+            .map(|status| valid_status(Some(status)))
+            .transpose()?;
+        let row = self
             .posts
-            .find(&blog.id, &post_id)
-            .await?
-            .ok_or(Error::PostNotFound)?;
-        if let Some(slug) = &request.slug {
-            row.slug = valid_slug_field(slug)?;
-        }
-        if let Some(title) = &request.title {
-            row.title = valid_title(title)?;
-        }
-        if let Some(content) = &request.content_markdown {
-            row.content_markdown = valid_content(content)?;
-        }
-        let next_status = valid_status(Some(request.status.as_deref().unwrap_or(&row.status)))?;
-        let now = self.clock.now();
-        match (row.status.as_str(), next_status) {
-            (STATUS_DRAFT, STATUS_PUBLISHED) => row.published_at = Some(now),
-            (STATUS_PUBLISHED, STATUS_DRAFT) => row.published_at = None,
-            _ => {}
-        }
-        row.status = next_status.to_owned();
-        row.updated_at = now;
-        self.posts
-            .update_with_quota(&row, &owner_id, self.max_total_content_bytes)
+            .update_with_quota(
+                &blog.id,
+                &post_id,
+                &owner_id,
+                self.max_total_content_bytes,
+                |row| {
+                    apply_publication_patch(row, status, request, self.clock.now())?;
+                    if let Some(slug) = slug {
+                        row.slug = slug;
+                    }
+                    if let Some(title) = title {
+                        row.title = title;
+                    }
+                    if let Some(content) = content {
+                        row.content_markdown = content;
+                    }
+                    Ok(())
+                },
+            )
             .await?;
         Ok(post_response(row))
+    }
+
+    pub async fn publish_due(&self) -> Result<u64, Error> {
+        self.posts.publish_due(self.clock.now()).await
     }
 
     /// Soft delete: the row stays for stable slugs and disappears from every
@@ -326,6 +361,48 @@ impl PostService {
     }
 }
 
+fn apply_publication_patch(
+    row: &mut PostRow,
+    status: Option<&str>,
+    request: &UpdatePostRequest,
+    now: i64,
+) -> Result<(), Error> {
+    if row.status == STATUS_PUBLISHED {
+        // Explicit withdrawal is allowed; a standalone cancellation must not
+        // claim success if the publisher already made this draft public.
+        let clearing_on_withdraw =
+            status == Some(STATUS_DRAFT) && request.scheduled_at == Some(None);
+        if request.if_draft || (request.scheduled_at.is_some() && !clearing_on_withdraw) {
+            return Err(Error::PostAlreadyPublished);
+        }
+    }
+    let next_status = status.unwrap_or(&row.status);
+    if let Some(scheduled_at) = request.scheduled_at {
+        if let Some(at) = scheduled_at {
+            validate_schedule(at, now, next_status)?;
+        }
+        row.scheduled_at = scheduled_at;
+    }
+    match (row.status.as_str(), next_status) {
+        (STATUS_DRAFT, STATUS_PUBLISHED) => {
+            row.published_at = Some(now);
+            row.scheduled_at = None;
+        }
+        (STATUS_PUBLISHED, STATUS_DRAFT) => row.published_at = None,
+        _ => {}
+    }
+    row.status = next_status.to_owned();
+    row.updated_at = now;
+    Ok(())
+}
+
+fn validate_schedule(at: i64, now: i64, status: &str) -> Result<(), Error> {
+    if status != STATUS_DRAFT || at <= now || at > MAX_SCHEDULED_AT {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
 fn post_response(row: PostRow) -> PostResponse {
     PostResponse {
         id: row.id,
@@ -338,6 +415,7 @@ fn post_response(row: PostRow) -> PostResponse {
         created_at: row.created_at,
         updated_at: row.updated_at,
         published_at: row.published_at,
+        scheduled_at: row.scheduled_at,
     }
 }
 

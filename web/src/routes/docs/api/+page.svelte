@@ -9,9 +9,9 @@
 		['PUT', '/blogs/{blogID}/origins', 'Replace allowed browser origins.'],
 		['PUT', '/blogs/{blogID}/appearance', 'Replace the saved embed appearance; null clears it.'],
 		['GET', '/blogs/{blogID}/posts', 'List your posts, including drafts.'],
-		['POST', '/blogs/{blogID}/posts', 'Create a post: slug, title, content_markdown, optional status.'],
+		['POST', '/blogs/{blogID}/posts', 'Create a post: slug, title, content_markdown; optional status or scheduled_at.'],
 		['GET', '/blogs/{blogID}/posts/{postID}', 'Read a post.'],
-		['PATCH', '/blogs/{blogID}/posts/{postID}', 'Edit a post or change draft/published status.'],
+		['PATCH', '/blogs/{blogID}/posts/{postID}', 'Edit, schedule, publish, or withdraw a post.'],
 		['DELETE', '/blogs/{blogID}/posts/{postID}', 'Soft-delete a post; its slug stays reserved. Returns 204.'],
 		['POST', '/blogs/{blogID}/media', 'Upload one image (raw bytes; see Media below).'],
 		['GET', '/blogs/{blogID}/media', 'List uploaded media.'],
@@ -75,6 +75,11 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \
 	<Terminal code={create} />
 	<Terminal code={publish} />
 	<p>Omit <code>status</code> for a draft. Slugs use lowercase letters, digits and hyphens (up to 63 bytes). Titles are single-line text up to 256 bytes; Markdown is limited to 256 KiB. Editing published content changes it live.</p>
+
+	<h3>Schedule a post</h3>
+	<p>Set <code>scheduled_at</code> to a future UTC Unix timestamp in whole seconds (at most <code>253402214399</code>, December 30, 9999 at 23:59:59 UTC) when creating or editing a draft. The post stays private with <code>status: "draft"</code> until the server publishes it. You cannot set a schedule on an already published post or combine a timestamp with <code>status: "published"</code>.</p>
+	<p>On PATCH, omitting <code>scheduled_at</code> preserves the schedule; sending <code>{'{"scheduled_at":null}'}</code> cancels it. Sending <code>{'{"status":"published"}'}</code> instead publishes immediately and clears the schedule. The server checks for due posts every 15 seconds and on startup. <code>published_at</code> records the actual publication time.</p>
+	<p>To edit a draft without accidentally changing live content, send <code>{'{"if_draft":true}'}</code> with the PATCH. If the post has already been published, guarded edits and schedule changes return <code>409</code> without changing the post. To withdraw it explicitly, use <code>{'{"status":"draft","scheduled_at":null}'}</code>; this also cancels an existing schedule if it is still a draft.</p>
 </section>
 
 <section>
@@ -107,7 +112,7 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \
 
 <section>
 	<h2>Public delivery</h2>
-	<p>These GET endpoints need no token and return published content only. Draft, withdrawn and deleted posts are not delivered. Public post lists support the same page and size parameters.</p>
+	<p>These GET endpoints need no token and return published content only. Draft (including scheduled), withdrawn and deleted posts are not delivered. Public post lists support the same page and size parameters.</p>
 	<div class="table-scroll">
 		<table>
 			<thead><tr><th>GET endpoint</th><th>Purpose</th></tr></thead>

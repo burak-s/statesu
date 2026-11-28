@@ -17,6 +17,7 @@ pub enum Error {
     Forbidden,
     BlogNotFound,
     PostNotFound,
+    PostAlreadyPublished,
     MediaNotFound,
     PatNotFound,
     DeletionReceiptNotFound,
@@ -109,6 +110,7 @@ impl Error {
             Error::Forbidden => "forbidden",
             Error::BlogNotFound => "blog not found",
             Error::PostNotFound => "post not found",
+            Error::PostAlreadyPublished => "post is already published",
             Error::MediaNotFound => "media not found",
             Error::PatNotFound => "token not found",
             Error::DeletionReceiptNotFound => "deletion receipt not found or expired",
@@ -142,7 +144,8 @@ impl Error {
             Error::UserAlreadyExists
             | Error::SlugTaken
             | Error::DomainTaken
-            | Error::VariantNameTaken => StatusCode::CONFLICT,
+            | Error::VariantNameTaken
+            | Error::PostAlreadyPublished => StatusCode::CONFLICT,
             Error::ConnectionInUse | Error::RetrySnapshot => StatusCode::CONFLICT,
             Error::InvalidCredentials
             | Error::MissingToken

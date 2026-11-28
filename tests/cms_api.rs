@@ -984,6 +984,116 @@ async fn post_create_publishes_in_one_step_when_requested() {
 }
 
 #[tokio::test]
+async fn post_schedule_validates_time_and_clears_on_cancel_publish_or_delete() {
+    let app = TestApp::new().await;
+    let token = register_token(&app, common::EMAIL, common::PASSWORD).await;
+    let blog = create_blog(&app, &token, "Blog", "blog").await.json();
+    let blog_id = blog["id"].as_str().unwrap();
+    let future = common::NOW + 60;
+    for (status, at) in [
+        ("draft", common::NOW - 1),
+        ("draft", common::NOW),
+        ("draft", 253_402_214_400),
+        ("published", future),
+    ] {
+        create_post(
+            &app,
+            &token,
+            blog_id,
+            json!({ "slug": "invalid", "title": "Invalid", "content_markdown": "x", "status": status, "scheduled_at": at }),
+        )
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid input");
+    }
+
+    let at_limit = create_post(
+        &app,
+        &token,
+        blog_id,
+        json!({ "slug": "limit", "title": "Limit", "content_markdown": "x", "scheduled_at": 253_402_214_399_i64 }),
+    )
+    .await;
+    at_limit.status_check(StatusCode::CREATED);
+    assert_eq!(at_limit.json()["scheduled_at"], 253_402_214_399_i64);
+
+    for slug in ["cancel", "withdraw", "publish-now", "delete"] {
+        let created = create_post(
+            &app,
+            &token,
+            blog_id,
+            json!({ "slug": slug, "title": slug, "content_markdown": "x" }),
+        )
+        .await;
+        created.status_check(StatusCode::CREATED);
+        let created = created.json();
+        let id = created["id"].as_str().unwrap();
+        let scheduled =
+            patch_post(&app, &token, blog_id, id, json!({ "scheduled_at": future })).await;
+        scheduled.status_check(StatusCode::OK);
+        assert_eq!(scheduled.json()["scheduled_at"], future);
+        if slug == "delete" {
+            common::authed(
+                &app,
+                Method::DELETE,
+                &format!("/blogs/{blog_id}/posts/{id}"),
+                &token,
+            )
+            .await
+            .status_check(StatusCode::NO_CONTENT);
+        } else {
+            let patch = match slug {
+                "cancel" => json!({ "scheduled_at": null }),
+                "withdraw" => json!({ "status": "draft", "scheduled_at": null }),
+                _ => json!({ "status": "published" }),
+            };
+            let response = patch_post(&app, &token, blog_id, id, patch).await;
+            response.status_check(StatusCode::OK);
+            let post = response.json();
+            assert_eq!(post["scheduled_at"], Value::Null);
+            if slug != "publish-now" {
+                assert_eq!(post["status"], "draft");
+            } else {
+                assert_eq!(post["status"], "published");
+                assert_eq!(post["published_at"], common::NOW);
+                patch_post(
+                    &app,
+                    &token,
+                    blog_id,
+                    id,
+                    json!({ "status": "draft", "scheduled_at": future }),
+                )
+                .await
+                .assert_error(StatusCode::CONFLICT, "post is already published");
+                patch_post(&app, &token, blog_id, id, json!({ "scheduled_at": future }))
+                    .await
+                    .assert_error(StatusCode::CONFLICT, "post is already published");
+                let withdrawn = patch_post(
+                    &app,
+                    &token,
+                    blog_id,
+                    id,
+                    json!({ "status": "draft", "scheduled_at": null }),
+                )
+                .await;
+                withdrawn.status_check(StatusCode::OK);
+                assert_eq!(withdrawn.json()["status"], "draft");
+                assert_eq!(withdrawn.json()["published_at"], Value::Null);
+            }
+        }
+    }
+    app.clock.set(future + 1);
+    assert_eq!(app.app.state.posts.publish_due().await.unwrap(), 0);
+    for slug in ["cancel", "withdraw", "publish-now", "delete", "limit"] {
+        app.send(common::empty(
+            Method::GET,
+            &format!("/public/blogs/blog/posts/{slug}"),
+        ))
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "post not found");
+    }
+}
+
+#[tokio::test]
 async fn post_rules_strict_json_limit_and_ownership() {
     let app = TestApp::new().await;
     let owner = register_token(&app, common::EMAIL, common::PASSWORD).await;
@@ -1165,6 +1275,7 @@ async fn markdown_export_is_private_and_independent_of_post_pagination() {
                     "title": "Notes: \"A\" # B",
                     "content_markdown": "\n# Hello\n\n![image](https://example.com/photo.webp)",
                     "status": if published { "published" } else { "draft" },
+                    "scheduled_at": (slug == "notebook" && index == 1).then_some(common::NOW + 60),
                 }),
             )
             .await
@@ -1213,6 +1324,17 @@ async fn markdown_export_is_private_and_independent_of_post_pagination() {
     expected.push("second/0.md".into());
     expected.sort_unstable();
     assert_eq!(paths, expected);
+
+    let mut scheduled = String::new();
+    archive
+        .by_name("notebook/1.md")
+        .unwrap()
+        .read_to_string(&mut scheduled)
+        .unwrap();
+    assert!(scheduled.contains(&format!(
+        "published_at: null\nscheduled_at: {}\n",
+        common::NOW + 60
+    )));
 
     for (path, status, published_at) in [
         ("notebook/0.md", "draft", "null".to_owned()),
@@ -1270,7 +1392,7 @@ async fn account_export_is_owner_scoped_and_never_reads_from_r2() {
         &app,
         &pat,
         &blog,
-        json!({ "slug": "kept", "title": "Kept post", "content_markdown": "Private draft" }),
+        json!({ "slug": "kept", "title": "Kept post", "content_markdown": "Private draft", "scheduled_at": common::NOW + 3600 }),
     )
     .await;
     post.status_check(StatusCode::CREATED);
@@ -1430,7 +1552,9 @@ async fn account_export_is_owner_scoped_and_never_reads_from_r2() {
             .iter()
             .any(|variant| variant["label"] == "source")
     );
-    assert!(entries["posts/personal-notes/kept.md"].contains("deleted_at: null"));
+    let kept = &entries["posts/personal-notes/kept.md"];
+    assert!(kept.contains("deleted_at: null"));
+    assert!(kept.contains(&format!("scheduled_at: {}\n", common::NOW + 3600)));
     let deleted = &entries["posts/personal-notes/removed.md"];
     assert!(deleted.contains(&format!("deleted_at: {}", common::NOW)));
     assert!(deleted.ends_with("Retained text"));

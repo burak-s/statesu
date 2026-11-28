@@ -15,11 +15,13 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub use error::CliError;
 
+use crate::clock::{Clock, SystemClock};
 use crate::ids::valid_slug;
-use crate::post::service::{MAX_CONTENT_BYTES, MAX_TITLE_BYTES};
+use crate::post::service::{MAX_CONTENT_BYTES, MAX_SCHEDULED_AT, MAX_TITLE_BYTES};
 use crate::post::{STATUS_DRAFT, STATUS_PUBLISHED};
 use settings::Settings;
 
@@ -175,6 +177,9 @@ pub enum PostCommand {
         /// Publish immediately instead of saving a draft.
         #[arg(long)]
         publish: bool,
+        /// Publish at an RFC 3339 date and time with an offset or Z.
+        #[arg(long, value_name = "DATETIME", value_parser = parse_schedule, conflicts_with = "publish")]
+        at: Option<i64>,
     },
     /// Create a post from a file or piped stdin; no editor is opened.
     Create {
@@ -189,6 +194,9 @@ pub enum PostCommand {
         /// Publish immediately instead of saving a draft.
         #[arg(long)]
         publish: bool,
+        /// Publish at an RFC 3339 date and time with an offset or Z.
+        #[arg(long, value_name = "DATETIME", value_parser = parse_schedule, conflicts_with = "publish")]
+        at: Option<i64>,
     },
     /// List posts, drafts included.
     List {
@@ -212,12 +220,15 @@ pub enum PostCommand {
         #[arg(long)]
         file: Option<PathBuf>,
     },
-    /// Publish a post.
+    /// Publish now, or schedule/reschedule a draft using --at.
     Publish {
         /// Post id or slug.
         target: String,
+        /// Publish at an RFC 3339 date and time with an offset or Z.
+        #[arg(long, value_name = "DATETIME", value_parser = parse_schedule)]
+        at: Option<i64>,
     },
-    /// Take a post back into draft.
+    /// Withdraw a published post or cancel a scheduled draft's publication.
     Unpublish {
         /// Post id or slug.
         target: String,
@@ -825,6 +836,7 @@ async fn post_command(shared: &Shared, command: PostCommand) -> Result<(), CliEr
             title,
             slug,
             publish,
+            at,
         } => {
             let blog_id = authed.blog_id().await?;
             let title = check_title(&title)?;
@@ -836,11 +848,14 @@ async fn post_command(shared: &Shared, command: PostCommand) -> Result<(), CliEr
             return create_post(
                 &authed,
                 &blog_id,
-                &slug,
-                title,
-                draft.content.clone(),
-                publish,
-                Some(draft),
+                &client::CreatePostBody {
+                    slug: &slug,
+                    title,
+                    content_markdown: &draft.content,
+                    status: publish.then_some(STATUS_PUBLISHED),
+                    scheduled_at: at,
+                },
+                Some(&draft),
             )
             .await;
         }
@@ -849,12 +864,25 @@ async fn post_command(shared: &Shared, command: PostCommand) -> Result<(), CliEr
             file,
             slug,
             publish,
+            at,
         } => {
             let blog_id = authed.blog_id().await?;
             let title = check_title(&title)?;
             let slug = choose_slug(slug, title)?;
             let content = read_content(file)?;
-            return create_post(&authed, &blog_id, &slug, title, content, publish, None).await;
+            return create_post(
+                &authed,
+                &blog_id,
+                &client::CreatePostBody {
+                    slug: &slug,
+                    title,
+                    content_markdown: &content,
+                    status: publish.then_some(STATUS_PUBLISHED),
+                    scheduled_at: at,
+                },
+                None,
+            )
+            .await;
         }
         PostCommand::List { page, size } => {
             let blog_id = authed.blog_id().await?;
@@ -868,7 +896,7 @@ async fn post_command(shared: &Shared, command: PostCommand) -> Result<(), CliEr
             let rows: Vec<Vec<String>> = paged
                 .items
                 .iter()
-                .map(|post| vec![post.slug.clone(), post.status.clone(), post.title.clone()])
+                .map(|post| vec![post.slug.clone(), post_status(post), post.title.clone()])
                 .collect();
             print!("{}", output::table(&["slug", "status", "title"], &rows));
             eprintln!(
@@ -910,6 +938,7 @@ async fn post_command(shared: &Shared, command: PostCommand) -> Result<(), CliEr
             }
             let patch = client::Patch {
                 content_markdown: Some(content),
+                if_draft: (post.status == STATUS_DRAFT).then_some(true),
                 ..Default::default()
             };
             let updated = match authed
@@ -933,11 +962,36 @@ async fn post_command(shared: &Shared, command: PostCommand) -> Result<(), CliEr
             };
             announce("Updated", &updated);
         }
-        PostCommand::Publish { target } => {
-            return set_status(&authed, &target, STATUS_PUBLISHED).await;
+        PostCommand::Publish { target, at } => {
+            let patch = match at {
+                Some(at) => client::Patch {
+                    scheduled_at: Some(Some(at)),
+                    ..Default::default()
+                },
+                None => client::Patch {
+                    status: Some(STATUS_PUBLISHED.to_owned()),
+                    ..Default::default()
+                },
+            };
+            return update_publication(
+                &authed,
+                &target,
+                &patch,
+                if at.is_some() {
+                    "Scheduled"
+                } else {
+                    "Published"
+                },
+            )
+            .await;
         }
         PostCommand::Unpublish { target } => {
-            return set_status(&authed, &target, STATUS_DRAFT).await;
+            let patch = client::Patch {
+                status: Some(STATUS_DRAFT.to_owned()),
+                scheduled_at: Some(None),
+                ..Default::default()
+            };
+            return update_publication(&authed, &target, &patch, "Returned to draft").await;
         }
         PostCommand::Delete { target, yes } => {
             let blog_id = authed.blog_id().await?;
@@ -973,25 +1027,22 @@ async fn post_command(shared: &Shared, command: PostCommand) -> Result<(), CliEr
 async fn create_post(
     authed: &Authed,
     blog_id: &str,
-    slug: &str,
-    title: &str,
-    content: String,
-    publish: bool,
-    draft: Option<editor::Draft>,
+    body: &client::CreatePostBody<'_>,
+    draft: Option<&editor::Draft>,
 ) -> Result<(), CliError> {
-    check_content(&content)?;
-    let status = publish.then_some(STATUS_PUBLISHED);
-    match authed
-        .api
-        .create_post(&authed.pat, blog_id, slug, title, content.as_str(), status)
-        .await
-    {
+    check_content(body.content_markdown)?;
+    match authed.api.create_post(&authed.pat, blog_id, body).await {
         Ok(post) => {
             if let Some(draft) = draft {
                 draft.discard();
             }
+            if authed.json {
+                return print_json(&post);
+            }
             announce(
-                if publish {
+                if post.scheduled_at.is_some() {
+                    "Scheduled"
+                } else if post.status == STATUS_PUBLISHED {
                     "Published"
                 } else {
                     "Created draft"
@@ -1010,27 +1061,22 @@ async fn create_post(
     }
 }
 
-async fn set_status(authed: &Authed, target: &str, status: &str) -> Result<(), CliError> {
+async fn update_publication(
+    authed: &Authed,
+    target: &str,
+    patch: &client::Patch,
+    action: &str,
+) -> Result<(), CliError> {
     let blog_id = authed.blog_id().await?;
     let post = authed.post(&blog_id, target).await?;
-    let patch = client::Patch {
-        status: Some(status.to_owned()),
-        ..Default::default()
-    };
-    // Announce with the patched response: the pre-patch record still
-    // carries the old status and would label a publish as a draft.
     let patched = authed
         .api
-        .patch_post(&authed.pat, &blog_id, &post.id, &patch)
+        .patch_post(&authed.pat, &blog_id, &post.id, patch)
         .await?;
-    announce(
-        if patched.status == STATUS_PUBLISHED {
-            "Published"
-        } else {
-            "Unpublished"
-        },
-        &patched,
-    );
+    if authed.json {
+        return print_json(&patched);
+    }
+    announce(action, &patched);
     Ok(())
 }
 
@@ -1057,8 +1103,37 @@ fn print_json(value: &impl serde::Serialize) -> Result<(), CliError> {
 fn announce(action: &str, post: &client::Post) {
     println!(
         "{} '{}' [{}] id {}",
-        action, post.slug, post.status, post.id
+        action,
+        post.slug,
+        post_status(post),
+        post.id
     );
+}
+
+fn post_status(post: &client::Post) -> String {
+    match post.scheduled_at {
+        Some(seconds) => {
+            let at = OffsetDateTime::from_unix_timestamp(seconds)
+                .ok()
+                .and_then(|date| date.format(&Rfc3339).ok())
+                .unwrap_or_else(|| seconds.to_string());
+            format!("scheduled {at}")
+        }
+        None => post.status.clone(),
+    }
+}
+
+fn parse_schedule(input: &str) -> Result<i64, String> {
+    let timestamp = OffsetDateTime::parse(input, &Rfc3339).map_err(
+        |_| "use an RFC 3339 date and time with a UTC offset, e.g. 2030-07-01T14:30:00+03:00",
+    )?;
+    let seconds = timestamp.unix_timestamp();
+    if timestamp.nanosecond() != 0 || seconds <= SystemClock.now() || seconds > MAX_SCHEDULED_AT {
+        return Err(
+            "choose a future time in whole seconds, no later than 9999-12-30T23:59:59Z".into(),
+        );
+    }
+    Ok(seconds)
 }
 
 // Local field validation: these mirror the server limits so bad input fails
@@ -1222,6 +1297,38 @@ mod tests {
         };
         assert_eq!(target, "hello");
         assert_eq!(file.as_deref(), Some(std::path::Path::new("post.md")));
+    }
+
+    #[test]
+    fn post_schedule_requires_a_future_rfc3339_time_and_cannot_publish_now_too() {
+        let at = "2090-07-01T14:30:00+03:00";
+        let expected = parse_schedule("2090-07-01T11:30:00Z").unwrap();
+        for subcommand in ["new", "create", "publish"] {
+            let cli =
+                Cli::try_parse_from(["stscli", "post", subcommand, "hello", "--at", at]).unwrap();
+            match cli.command {
+                Command::Post(
+                    PostCommand::New { at, .. }
+                    | PostCommand::Create { at, .. }
+                    | PostCommand::Publish { at, .. },
+                ) => assert_eq!(at, Some(expected)),
+                _ => panic!("unexpected command"),
+            }
+        }
+        assert!(
+            Cli::try_parse_from(["stscli", "post", "new", "hello", "--publish", "--at", at])
+                .is_err()
+        );
+        for invalid in [
+            "2090-07-01T14:30:00",
+            "2090-02-30T14:30:00Z",
+            "2090-07-01T14:30:00.5Z",
+            "2000-07-01T14:30:00Z",
+            "9999-12-31T00:00:00Z",
+        ] {
+            assert!(parse_schedule(invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(parse_schedule("9999-12-30T23:59:59Z"), Ok(MAX_SCHEDULED_AT));
     }
 
     #[test]

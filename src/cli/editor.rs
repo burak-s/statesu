@@ -18,8 +18,8 @@ pub(crate) struct Draft {
 
 impl Draft {
     /// Deletes the recovery copy once the server accepted the content.
-    pub(crate) fn discard(self) {
-        let _ = std::fs::remove_file(self.path);
+    pub(crate) fn discard(&self) {
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
