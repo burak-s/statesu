@@ -63,10 +63,13 @@ stscli whoami`;
 
 <section>
 	<h2>4. Write and publish</h2>
-	<p>Set <code>VISUAL</code> or <code>EDITOR</code> to your preferred editor. New posts are drafts unless you add <code>--publish</code>.</p>
+	<p>Set <code>VISUAL</code> or <code>EDITOR</code> to your preferred editor. New posts are drafts unless you add <code>--publish</code> or <code>--at</code>.</p>
 	<Terminal code={'stscli post new "Hello world" --slug hello-world\nstscli post list\nstscli post publish hello-world'} />
 	<p>Upload a file or pipe Markdown instead of opening an editor:</p>
 	<Terminal code={'stscli post create "From a file" --file post.md --publish\nprintf \'# Hello\\n\\nFirst post.\\n\' | stscli post create "First post" --publish'} />
+	<h3>Schedule a draft</h3>
+	<Terminal code={'stscli post create "Release notes" --file notes.md --at 2030-07-01T14:30:00+03:00\nstscli post publish release-notes --at 2030-07-02T11:30:00Z\nstscli post unpublish release-notes'} />
+	<p>Use <code>--at</code> with <code>post new</code>, <code>post create</code>, or <code>post publish</code>. Specify a future RFC 3339 date and time in whole seconds, with <code>Z</code> or a numeric UTC offset. A scheduled post stays private until publication. Run <code>post publish</code> without <code>--at</code> to publish now, or <code>post unpublish</code> to cancel the schedule and keep it as a draft. <code>post list</code> displays scheduled times in UTC; <code>post list --json</code> and <code>post get --json</code> include pending times as <code>scheduled_at</code> (Unix seconds).</p>
 	<h3>Media images</h3>
 	<p>Add images to a blog's storage bucket (Statesu's own, or your own Cloudflare R2 bucket connected in Settings): upload the file and paste the printed Markdown reference into any post. The server validates and re-encodes JPEG/PNG/WebP files, generates responsive sizes, and sets an alt text from the file name when you write your own.</p>
 	<Terminal code={'stscli media upload photo.webp\nstscli media list\nstscli media delete <media id>'} />

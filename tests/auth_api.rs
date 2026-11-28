@@ -451,6 +451,12 @@ async fn account_deletion_requires_reauthentication_and_revokes_every_credential
     common::create_post(&app, &pat, blog_id, json!({
         "slug": "published", "title": "Published", "content_markdown": "Some data", "status": "published",
     })).await.status_check(StatusCode::CREATED);
+    let scheduled = common::create_post(&app, &pat, blog_id, json!({
+        "slug": "scheduled", "title": "Scheduled", "content_markdown": "Private", "scheduled_at": NOW + 60,
+    })).await;
+    scheduled.status_check(StatusCode::CREATED);
+    let scheduled = scheduled.json();
+    let scheduled_id = scheduled["id"].as_str().unwrap();
     let post_url = "/public/blogs/delete-account/posts/published";
     let unaffected = common::register_token(&app, "unaffected@example.com", PASSWORD).await;
     common::create_blog(&app, &unaffected, "Keep me", "unaffected")
@@ -556,6 +562,14 @@ async fn account_deletion_requires_reauthentication_and_revokes_every_credential
         );
 
     app.clock.advance(120);
+    assert_eq!(app.app.state.posts.publish_due().await.unwrap(), 0);
+    let queued: (String, Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT status, scheduled_at, published_at FROM posts WHERE id = ?")
+            .bind(scheduled_id)
+            .fetch_one(&app.app.pool)
+            .await
+            .unwrap();
+    assert_eq!(queued, ("draft".to_owned(), Some(NOW + 60), None));
     app.app
         .state
         .run_maintenance(app.clock.now())

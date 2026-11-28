@@ -164,6 +164,93 @@ async fn public_reads_only_show_published_undeleted_posts() {
 }
 
 #[tokio::test]
+async fn scheduled_post_stays_private_until_the_publisher_runs() {
+    let app = TestApp::new().await;
+    let token = register_token(&app, EMAIL, PASSWORD).await;
+    let blog = create_blog(&app, &token, "Writing", "writing").await.json();
+    let blog_id = blog["id"].as_str().unwrap();
+    let scheduled_at = common::NOW + 120;
+    let created = create_post(
+        &app,
+        &token,
+        blog_id,
+        json!({ "slug": "later", "title": "Later", "content_markdown": "not yet", "scheduled_at": common::NOW + 60 }),
+    )
+    .await;
+    created.status_check(StatusCode::CREATED);
+    let post = created.json();
+    assert_eq!(post["status"], "draft");
+    assert_eq!(post["published_at"], serde_json::Value::Null);
+    let id = post["id"].as_str().unwrap();
+    let edited = patch_post(
+        &app,
+        &token,
+        blog_id,
+        id,
+        json!({ "scheduled_at": scheduled_at }),
+    )
+    .await;
+    edited.status_check(StatusCode::OK);
+    assert_eq!(edited.json()["scheduled_at"], scheduled_at);
+    let edited = patch_post(&app, &token, blog_id, id, json!({ "title": "New title" })).await;
+    edited.status_check(StatusCode::OK);
+    assert_eq!(edited.json()["scheduled_at"], scheduled_at);
+
+    let list = "/public/blogs/writing/posts";
+    let detail = "/public/blogs/writing/posts/later";
+    app.clock.set(scheduled_at - 1);
+    assert_eq!(app.app.state.posts.publish_due().await.unwrap(), 0);
+    let listing = app.send(common::empty(Method::GET, list)).await;
+    listing.status_check(StatusCode::OK);
+    assert_eq!(listing.json()["total"], 0);
+    app.send(common::empty(Method::GET, detail))
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "post not found");
+
+    app.clock.set(scheduled_at);
+    let (first, second) = tokio::join!(
+        app.app.state.posts.publish_due(),
+        app.app.state.posts.publish_due()
+    );
+    assert_eq!(first.unwrap() + second.unwrap(), 1);
+    app.clock.advance(15);
+    assert_eq!(app.app.state.posts.publish_due().await.unwrap(), 0);
+
+    // A draft editor's stale cancellation, reschedule or content save must
+    // not succeed after the post goes live, even before the UI polls again.
+    for body in [
+        json!({ "scheduled_at": null, "title": "Stale cancellation" }),
+        json!({ "scheduled_at": scheduled_at + 60, "title": "Stale reschedule" }),
+        json!({ "if_draft": true, "title": "Unexpected live edit" }),
+    ] {
+        patch_post(&app, &token, blog_id, id, body)
+            .await
+            .assert_error(StatusCode::CONFLICT, "post is already published");
+    }
+
+    let listing = app.send(common::empty(Method::GET, list)).await;
+    listing.status_check(StatusCode::OK);
+    assert_eq!(listing.json()["total"], 1);
+    let published = app.send(common::empty(Method::GET, detail)).await;
+    published.status_check(StatusCode::OK);
+    let published = published.json();
+    assert_eq!(published["title"], "New title");
+    assert_eq!(published["published_at"], scheduled_at);
+    assert!(published.get("scheduled_at").is_none());
+    let stored = common::authed(
+        &app,
+        Method::GET,
+        &format!("/blogs/{blog_id}/posts/{id}"),
+        &token,
+    )
+    .await
+    .json();
+    assert_eq!(stored["status"], "published");
+    assert_eq!(stored["scheduled_at"], serde_json::Value::Null);
+    assert_eq!(stored["updated_at"], scheduled_at);
+}
+
+#[tokio::test]
 async fn public_blog_profile_is_safe_for_delivery() {
     let app = TestApp::new().await;
     seeded_blog_with_published_post(&app).await;

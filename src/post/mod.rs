@@ -23,6 +23,7 @@ pub struct PostRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub published_at: Option<i64>,
+    pub scheduled_at: Option<i64>,
     pub deleted_at: Option<i64>,
 }
 
@@ -39,6 +40,7 @@ pub struct RawPostRow {
     created_at: i64,
     updated_at: i64,
     published_at: Option<i64>,
+    scheduled_at: Option<i64>,
     deleted_at: Option<i64>,
 }
 
@@ -55,6 +57,7 @@ impl RawPostRow {
             created_at: self.created_at,
             updated_at: self.updated_at,
             published_at: self.published_at,
+            scheduled_at: self.scheduled_at,
             deleted_at: self.deleted_at,
         })
     }

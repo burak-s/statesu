@@ -209,6 +209,160 @@ test('dashboard keeps a single title, sharp unframed sections and a usable layou
 	expect(errors).toEqual([]);
 });
 
+test.describe('post scheduling', () => {
+	test.use({ timezoneId: 'Europe/Istanbul' });
+
+	test('dashboard schedules in local time, reschedules, cancels, and publishes now', async ({ page, request, account }) => {
+		await signIn(page, account);
+		await page.getByRole('button', { name: 'Posts', exact: true }).click();
+		await page.getByRole('button', { name: 'New post' }).click();
+		await page.getByLabel('Slug', { exact: true }).fill('later');
+		await page.getByLabel('Title', { exact: true }).fill('Later');
+		await page.getByLabel('Markdown', { exact: true }).fill('Only visible after publication.');
+		const publishLater = page.getByRole('checkbox', { name: 'Publish later' });
+		await publishLater.check();
+		await expect(page.getByText('Time zone: Europe/Istanbul.', { exact: false })).toBeVisible();
+		const dateInput = page.getByLabel('Publication date and time');
+		await dateInput.fill('2000-07-01T14:30');
+		await page.getByRole('button', { name: 'Schedule post' }).click();
+		await expect(page.getByRole('alert')).toContainText('Choose a future date and time');
+		await dateInput.fill('2090-07-01T14:30');
+		await page.getByRole('button', { name: 'Schedule post' }).click();
+		const row = page.getByRole('row').filter({ hasText: '/later' });
+		await expect(row.getByText('Scheduled', { exact: true })).toBeVisible();
+		const postsUrl = `${API}/blogs/${account.blog.id}/posts`;
+		const publicUrl = `${API}/public/blogs/${account.blog.slug}/posts/later`;
+		const { items: [post] } = await json(await request.get(postsUrl, { headers: account.headers }));
+		const postUrl = `${postsUrl}/${post.id}`;
+		expect(post.scheduled_at).toBe(Date.parse('2090-07-01T11:30:00Z') / 1000);
+		expect((await request.get(publicUrl)).status()).toBe(404);
+
+		// The last allowed instant also exercises a nonzero seconds component.
+		const lastAllowed = 253_402_214_399;
+		await patchPost(request, account, post, { scheduled_at: lastAllowed });
+		await page.reload();
+		await page.getByRole('button', { name: 'Posts', exact: true }).click();
+		await row.getByRole('button', { name: 'Edit' }).click();
+		await expect(dateInput).toHaveValue('9999-12-31T02:59');
+		await page.getByLabel('Title', { exact: true }).fill('Still later');
+		await page.getByRole('button', { name: 'Save changes' }).click();
+		await expect(dateInput).not.toBeVisible();
+		expect((await json(await request.get(postUrl, { headers: account.headers }))).scheduled_at).toBe(lastAllowed);
+
+		await row.getByRole('button', { name: 'Edit' }).click();
+		await dateInput.fill('2090-07-02T14:30');
+		await page.getByRole('button', { name: 'Save changes' }).click();
+		await expect(dateInput).not.toBeVisible();
+		expect((await json(await request.get(postUrl, { headers: account.headers }))).scheduled_at)
+			.toBe(Date.parse('2090-07-02T11:30:00Z') / 1000);
+
+		await row.getByRole('button', { name: 'Edit' }).click();
+		await publishLater.uncheck();
+		await page.getByRole('button', { name: 'Save changes' }).click();
+		await expect(row.getByText('draft', { exact: true })).toBeVisible();
+		expect((await json(await request.get(postUrl, { headers: account.headers }))).scheduled_at).toBeNull();
+
+		await row.getByRole('button', { name: 'Edit' }).click();
+		await publishLater.check();
+		await dateInput.fill('2090-07-02T14:30');
+		await page.getByRole('button', { name: 'Save changes' }).click();
+		await row.getByRole('button', { name: 'Publish now' }).click();
+		await expect(row.getByText('published', { exact: true })).toBeVisible();
+		const published = await json(await request.get(postUrl, { headers: account.headers }));
+		expect(published.scheduled_at).toBeNull();
+		expect((await request.get(publicUrl)).status()).toBe(200);
+		await row.getByRole('button', { name: 'Edit' }).click();
+		await expect(publishLater).toHaveCount(0);
+	});
+});
+
+test('dashboard rejects a nonexistent DST spring-forward time', async ({ browser, account }) => {
+	const context = await browser.newContext({ timezoneId: 'America/New_York' });
+	try {
+		const page = await context.newPage();
+		await page.clock.setFixedTime(new Date('2090-01-01T00:00:00Z'));
+		await signIn(page, account);
+		await page.getByRole('button', { name: 'Posts', exact: true }).click();
+		await page.getByRole('button', { name: 'New post' }).click();
+		await page.getByLabel('Slug', { exact: true }).fill('spring-forward');
+		await page.getByLabel('Title', { exact: true }).fill('Spring forward');
+		await page.getByRole('checkbox', { name: 'Publish later' }).check();
+		await page.getByLabel('Publication date and time').fill('2090-03-12T02:30');
+		await page.getByRole('button', { name: 'Schedule post' }).click();
+		await expect(page.getByRole('alert')).toContainText('That time does not exist in your time zone');
+	} finally {
+		await context.close();
+	}
+});
+
+test('a stale dashboard save does not cancel publication or edit live content without confirmation', async ({ page, request, account }) => {
+	const post = await createPost(request, account, 'stale', { scheduled_at: Math.floor(Date.now() / 1000) + 86400 });
+	await signIn(page, account);
+	await page.getByRole('button', { name: 'Posts', exact: true }).click();
+	await page.getByRole('button', { name: 'Edit', exact: true }).click();
+	await page.getByRole('checkbox', { name: 'Publish later' }).uncheck();
+	await page.getByLabel('Title', { exact: true }).fill('Unsaved title');
+	await patchPost(request, account, post, { status: 'published' });
+	await page.getByRole('button', { name: 'Save changes' }).click();
+	await expect(page.getByRole('status')).toContainText('This post was published while you were editing');
+	await expect(page.getByRole('checkbox', { name: 'Publish later' })).toHaveCount(0);
+	const url = `${API}/public/blogs/${account.blog.slug}/posts/stale`;
+	expect((await json(await request.get(url))).title).toBe('Post stale');
+	await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Unsaved title');
+	await page.getByRole('button', { name: 'Save live changes' }).click();
+	await expect(page.getByRole('button', { name: 'Unsaved title' })).toBeVisible();
+	expect((await json(await request.get(url))).title).toBe('Unsaved title');
+});
+
+test('due-post polling updates an open editor and stops after the session expires', async ({ page, request, account }) => {
+	const now = Math.floor(Date.now() / 1000);
+	const post = await createPost(request, account, 'due', { scheduled_at: now + 86400 });
+	await createPost(request, account, 'next', { scheduled_at: now + 172800 });
+	await page.clock.install();
+	await signIn(page, account);
+	await page.getByRole('button', { name: 'Posts', exact: true }).click();
+	const row = page.getByRole('row').filter({ hasText: '/due' });
+	await row.getByRole('button', { name: 'Edit' }).click();
+	await page.getByLabel('Title', { exact: true }).fill('Keep these edits');
+	await patchPost(request, account, post, { status: 'published' });
+	await page.clock.setSystemTime((now + 86401) * 1000);
+	await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+	await expect(row.getByText('published', { exact: true })).toBeVisible();
+	await expect(page.getByRole('status')).toContainText('Saving now updates the live post');
+	await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Keep these edits');
+
+	let unauthorizedRequests = 0;
+	await page.route(`${API}/blogs/${account.blog.id}/posts`, (route) => {
+		unauthorizedRequests++;
+		return route.fulfill({ status: 401, json: { error: 'invalid token' } });
+	});
+	await page.clock.setSystemTime((now + 172801) * 1000);
+	await page.clock.runFor(15_000);
+	await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+	await page.clock.runFor(45_000);
+	expect(unauthorizedRequests).toBe(1);
+});
+
+test('CLI schedules with an explicit offset, reports dates, reschedules, and cancels', async ({ request, account }) => {
+	const root = fileURLToPath(new URL('../../../', import.meta.url));
+	const binary = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target', 'debug/stscli');
+	const env = { ...process.env, STATESU_TOKEN: account.token };
+	const run = (...args) => execFileSync(binary, ['--server', API, '--blog', account.blog.id, ...args], {
+		env, input: '# CLI scheduled post', encoding: 'utf8'
+	});
+	const created = JSON.parse(run('--json', 'post', 'create', 'CLI scheduled', '--at', '2090-07-01T14:30:00+03:00'));
+	expect(created.scheduled_at).toBe(Date.parse('2090-07-01T11:30:00Z') / 1000);
+	expect(run('post', 'list')).toContain('scheduled 2090-07-01T11:30:00Z');
+	expect(JSON.parse(run('--json', 'post', 'list')).items[0].scheduled_at).toBe(created.scheduled_at);
+	expect(JSON.parse(run('--json', 'post', 'get', created.slug)).scheduled_at).toBe(created.scheduled_at);
+	const updated = JSON.parse(run('--json', 'post', 'publish', created.slug, '--at', '2090-07-01T12:30:00Z'));
+	expect(updated.scheduled_at).toBe(created.scheduled_at + 3600);
+	expect(run('post', 'unpublish', created.slug)).toContain('[draft]');
+	const cancelled = await json(await request.get(`${API}/blogs/${account.blog.id}/posts/${created.id}`, { headers: account.headers }));
+	expect(cancelled.scheduled_at).toBeNull();
+	expect(cancelled.status).toBe('draft');
+});
+
 test('dashboard imports Markdown as drafts without overwriting and downloads a ZIP', async ({ page, request, account }) => {
 	await createPost(request, account, 'taken');
 	await signIn(page, account);

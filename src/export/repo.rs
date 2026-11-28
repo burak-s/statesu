@@ -23,6 +23,7 @@ pub(super) struct ExportPost {
     pub created_at: i64,
     pub updated_at: i64,
     pub published_at: Option<i64>,
+    pub scheduled_at: Option<i64>,
     pub deleted_at: Option<i64>,
     pub content_markdown: String,
 }
@@ -60,7 +61,7 @@ impl Snapshot {
         // Order by indexed IDs instead of sorting the Markdown bodies in SQLite.
         sqlx::query_as(
             "SELECT p.id, b.slug AS blog_slug, p.slug, p.title, p.status, p.created_at,
-                    p.updated_at, p.published_at, p.deleted_at, p.content_markdown
+                    p.updated_at, p.published_at, p.scheduled_at, p.deleted_at, p.content_markdown
              FROM blogs b JOIN posts p ON p.blog_id = b.id
              WHERE b.owner_id = ? AND (? OR p.deleted_at IS NULL)
              ORDER BY b.id, p.slug",

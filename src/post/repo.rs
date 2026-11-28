@@ -19,6 +19,7 @@ pub struct NewPost<'a> {
     pub title: &'a str,
     pub content_markdown: &'a str,
     pub status: &'a str,
+    pub scheduled_at: Option<i64>,
     pub now: i64,
 }
 
@@ -41,8 +42,8 @@ impl PostRepository {
         let published_at = (post.status == STATUS_PUBLISHED).then_some(post.now);
         let result = sqlx::query(
             "INSERT INTO posts (id, blog_id, author_id, slug, title, content_markdown, \
-             status, created_at, updated_at, published_at) \
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
+             status, created_at, updated_at, published_at, scheduled_at) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
              WHERE (SELECT COUNT(*) FROM posts p JOIN blogs b ON p.blog_id = b.id \
                     WHERE b.owner_id = ?) < ? \
              AND (SELECT COALESCE(SUM(LENGTH(CAST(p.content_markdown AS BLOB))), 0) \
@@ -59,6 +60,7 @@ impl PostRepository {
         .bind(post.now)
         .bind(post.now)
         .bind(published_at)
+        .bind(post.scheduled_at)
         .bind(owner_id.to_string())
         .bind(max_posts)
         .bind(owner_id.to_string())
@@ -82,7 +84,7 @@ impl PostRepository {
     ) -> Result<Vec<PostRow>, Error> {
         let rows = sqlx::query_as::<_, RawPostRow>(
             "SELECT id, blog_id, author_id, slug, title, content_markdown, status, \
-             created_at, updated_at, published_at, deleted_at \
+             created_at, updated_at, published_at, scheduled_at, deleted_at \
              FROM posts WHERE blog_id = ? AND deleted_at IS NULL \
              ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
         )
@@ -110,14 +112,22 @@ impl PostRepository {
         blog_id: &uuid::Uuid,
         post_id: &uuid::Uuid,
     ) -> Result<Option<PostRow>, Error> {
+        Self::find_on(&self.pool, blog_id, post_id).await
+    }
+
+    async fn find_on<'e>(
+        executor: impl sqlx::SqliteExecutor<'e>,
+        blog_id: &uuid::Uuid,
+        post_id: &uuid::Uuid,
+    ) -> Result<Option<PostRow>, Error> {
         sqlx::query_as::<_, RawPostRow>(
             "SELECT id, blog_id, author_id, slug, title, content_markdown, status, \
-             created_at, updated_at, published_at, deleted_at \
+             created_at, updated_at, published_at, scheduled_at, deleted_at \
              FROM posts WHERE blog_id = ? AND id = ? AND deleted_at IS NULL",
         )
         .bind(blog_id.to_string())
         .bind(post_id.to_string())
-        .fetch_optional(&self.pool)
+        .fetch_optional(executor)
         .await
         .map_err(|_| failed("post find"))?
         .map(RawPostRow::into_post_row)
@@ -131,7 +141,7 @@ impl PostRepository {
     ) -> Result<Option<PostRow>, Error> {
         sqlx::query_as::<_, RawPostRow>(
             "SELECT id, blog_id, author_id, slug, title, content_markdown, status, \
-             created_at, updated_at, published_at, deleted_at \
+             created_at, updated_at, published_at, scheduled_at, deleted_at \
              FROM posts WHERE blog_id = ? AND slug = ? AND deleted_at IS NULL",
         )
         .bind(blog_id.to_string())
@@ -143,22 +153,29 @@ impl PostRepository {
         .transpose()
     }
 
-    /// Full-row update for patches, quota-checked like inserts: the WHERE
-    /// guard compares the byte cost of the replacement against the owner's
-    /// stored total, using the row's pre-update content length. Updates that
-    /// do not grow the stored bytes are accepted unconditionally, so an
-    /// account whose quota was lowered below its current usage can always
-    /// shrink its way back under the limit. Timestamp and publication fields
-    /// are decided by the service.
+    /// Lock before reading the row so a concurrent publisher cannot change
+    /// its status between applying the patch and committing it. The quota
+    /// guard still allows edits that do not grow the stored bytes.
     pub async fn update_with_quota(
         &self,
-        post: &PostRow,
+        blog_id: &uuid::Uuid,
+        post_id: &uuid::Uuid,
         owner_id: &uuid::Uuid,
         max_bytes: i64,
-    ) -> Result<(), Error> {
+        apply: impl FnOnce(&mut PostRow) -> Result<(), Error>,
+    ) -> Result<PostRow, Error> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| failed("post update begin"))?;
+        let mut post = Self::find_on(&mut *tx, blog_id, post_id)
+            .await?
+            .ok_or(Error::PostNotFound)?;
+        apply(&mut post)?;
         let result = sqlx::query(
             "UPDATE posts SET slug = ?, title = ?, content_markdown = ?, status = ?, \
-             updated_at = ?, published_at = ? \
+             updated_at = ?, published_at = ?, scheduled_at = ? \
              WHERE id = ? AND blog_id = ? AND deleted_at IS NULL \
              AND (LENGTH(CAST(? AS BLOB)) <= LENGTH(CAST(content_markdown AS BLOB)) \
                   OR (SELECT COALESCE(SUM(LENGTH(CAST(p.content_markdown AS BLOB))), 0) \
@@ -172,33 +189,40 @@ impl PostRepository {
         .bind(post.status.as_str())
         .bind(post.updated_at)
         .bind(post.published_at)
+        .bind(post.scheduled_at)
         .bind(post.id.to_string())
         .bind(post.blog_id.to_string())
         .bind(post.content_markdown.as_str())
         .bind(owner_id.to_string())
         .bind(post.content_markdown.as_str())
         .bind(max_bytes)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|err| insert_error(err, "post update"))?;
         if result.rows_affected() != 1 {
-            // The row may have vanished between the service read and this
-            // write; only then is this a missing post, never a quota issue.
-            let exists = sqlx::query_scalar::<_, i64>(
-                "SELECT EXISTS(SELECT 1 FROM posts WHERE id = ? AND blog_id = ? \
-                 AND deleted_at IS NULL)",
-            )
-            .bind(post.id.to_string())
-            .bind(post.blog_id.to_string())
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|_| failed("post update exists check"))?;
-            if exists == 0 {
-                return Err(Error::PostNotFound);
-            }
             return Err(Error::Forbidden);
         }
-        Ok(())
+        tx.commit()
+            .await
+            .map_err(|_| failed("post update commit"))?;
+        Ok(post)
+    }
+
+    /// Idempotent even when several publisher ticks overlap: the first
+    /// update clears the schedule. Locked accounts are not published.
+    pub async fn publish_due(&self, now: i64) -> Result<u64, Error> {
+        let result = sqlx::query(
+            "UPDATE posts SET status = 'published', published_at = ?1, updated_at = ?1, \
+             scheduled_at = NULL \
+             WHERE status = 'draft' AND deleted_at IS NULL AND scheduled_at <= ?1 \
+             AND NOT EXISTS (SELECT 1 FROM blogs b JOIN account_deletions d ON d.owner_id = b.owner_id \
+                             WHERE b.id = posts.blog_id)",
+        )
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|_| failed("scheduled post publication"))?;
+        Ok(result.rows_affected())
     }
 
     /// Soft delete: the slug stays reserved but every read excludes the row.
@@ -209,7 +233,7 @@ impl PostRepository {
         deleted_at: i64,
     ) -> Result<bool, Error> {
         let result = sqlx::query(
-            "UPDATE posts SET deleted_at = ?, updated_at = ? \
+            "UPDATE posts SET deleted_at = ?, updated_at = ?, scheduled_at = NULL \
              WHERE blog_id = ? AND id = ? AND deleted_at IS NULL",
         )
         .bind(deleted_at)
@@ -231,7 +255,7 @@ impl PostRepository {
     ) -> Result<Vec<PostRow>, Error> {
         let rows = sqlx::query_as::<_, RawPostRow>(
             "SELECT id, blog_id, author_id, slug, title, content_markdown, status, \
-             created_at, updated_at, published_at, deleted_at \
+             created_at, updated_at, published_at, scheduled_at, deleted_at \
              FROM posts WHERE blog_id = ? AND deleted_at IS NULL AND status = ? \
              ORDER BY published_at DESC, id DESC LIMIT ? OFFSET ?",
         )

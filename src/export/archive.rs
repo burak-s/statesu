@@ -122,8 +122,11 @@ impl Archive {
             post.updated_at,
             serde_json::to_string(&post.published_at).map_err(internal)?,
         );
+        use std::fmt::Write as _;
+        if let Some(scheduled_at) = post.scheduled_at {
+            writeln!(header, "scheduled_at: {scheduled_at}").map_err(internal)?;
+        }
         if full {
-            use std::fmt::Write as _;
             writeln!(
                 header,
                 "id: {}\ndeleted_at: {}",
