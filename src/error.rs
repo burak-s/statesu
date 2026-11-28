@@ -19,6 +19,7 @@ pub enum Error {
     PostNotFound,
     MediaNotFound,
     PatNotFound,
+    DeletionReceiptNotFound,
     /// Login succeeded cryptographically but the address was never confirmed.
     EmailNotVerified,
     /// The credentials were fine to check but the human-verification token was
@@ -38,6 +39,7 @@ pub enum Error {
     /// request with a fresh snapshot resolves it.
     RetrySnapshot,
     PayloadTooLarge,
+    ExportTooLarge,
     UnsupportedMediaType,
     RateLimited {
         retry_after_secs: u64,
@@ -109,6 +111,7 @@ impl Error {
             Error::PostNotFound => "post not found",
             Error::MediaNotFound => "media not found",
             Error::PatNotFound => "token not found",
+            Error::DeletionReceiptNotFound => "deletion receipt not found or expired",
             Error::EmailNotVerified => "email not verified",
             Error::TurnstileFailed => "turnstile verification failed",
             Error::SlugTaken => "slug already in use",
@@ -118,6 +121,7 @@ impl Error {
             Error::ConnectionInUse => "storage connection in use",
             Error::RetrySnapshot => "conflicting changes, retry",
             Error::PayloadTooLarge => "request body too large",
+            Error::ExportTooLarge => "export exceeds the configured size limit",
             Error::UnsupportedMediaType => "unsupported media type",
             Error::RateLimited { .. } => "rate limit exceeded",
             Error::ServiceUnavailable => "service unavailable",
@@ -148,10 +152,11 @@ impl Error {
             Error::BlogNotFound
             | Error::PostNotFound
             | Error::PatNotFound
+            | Error::DeletionReceiptNotFound
             | Error::MediaNotFound => StatusCode::NOT_FOUND,
             Error::EmailNotVerified => StatusCode::FORBIDDEN,
             Error::TurnstileFailed => StatusCode::FORBIDDEN,
-            Error::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Error::PayloadTooLarge | Error::ExportTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Error::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Error::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Error::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,

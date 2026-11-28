@@ -45,9 +45,11 @@ impl PatRepository {
             created_at,
             expires_at,
         } = pat;
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO pats (id, user_id, name, token_hash, scopes, created_at, expires_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (\
+                SELECT 1 FROM account_deletions WHERE owner_id = ?2\
+             )",
         )
         .bind(id.to_string())
         .bind(user_id.to_string())
@@ -59,6 +61,9 @@ impl PatRepository {
         .execute(&self.pool)
         .await
         .map_err(|e| Error::Internal(crate::error::InternalError::new(e)))?;
+        if inserted.rows_affected() == 0 {
+            return Err(Error::InvalidToken);
+        }
         Ok(())
     }
 

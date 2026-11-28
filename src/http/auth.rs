@@ -6,7 +6,9 @@ use axum::response::{IntoResponse, Response};
 
 use crate::auth::pat_repo::PatRecord;
 use crate::auth::service::LoginOutcome;
-use crate::auth::{AcceptedResponse, CredentialsRequest, MeResponse, UserRecord, VerifyRequest};
+use crate::auth::{
+    AcceptedResponse, CredentialsRequest, DeletionStatus, MeResponse, UserRecord, VerifyRequest,
+};
 use crate::crypto::token;
 use crate::error::Error;
 use crate::http::{AppState, StrictJson};
@@ -50,17 +52,7 @@ pub async fn logout(
 ) -> Result<impl IntoResponse, Error> {
     let token = session.session_token.ok_or(Error::MissingToken)?;
     state.auth_service.logout(&token).await?;
-    // Headers are appended explicitly: the tuple machinery deduplicates
-    // same-named headers, and there are two Set-Cookie values.
-    let mut response = StatusCode::NO_CONTENT.into_response();
-    for (_, value) in clear_session_cookies() {
-        if let Ok(header_value) = value.parse::<HeaderValue>() {
-            response
-                .headers_mut()
-                .append(header::SET_COOKIE, header_value);
-        }
-    }
-    Ok(response)
+    Ok(with_cleared_session(StatusCode::NO_CONTENT.into_response()))
 }
 
 /// "Sign out everywhere": revokes every session of the account.
@@ -78,6 +70,51 @@ pub async fn me(
 ) -> Result<Json<MeResponse>, Error> {
     let me = state.auth_service.me(&session.user).await?;
     Ok(Json(me))
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteAccountRequest {
+    password: String,
+    #[serde(default = "default_true")]
+    delete_custom_bucket_media: bool,
+}
+
+pub async fn delete_account(
+    State(state): State<AppState>,
+    AuthedSession(user): AuthedSession,
+    StrictJson(request): StrictJson<DeleteAccountRequest>,
+) -> Result<Response, Error> {
+    let receipt = state
+        .auth_service
+        .request_deletion(&user, &request.password, request.delete_custom_bucket_media)
+        .await?;
+    Ok(with_cleared_session(
+        (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "status": "pending", "receipt": receipt })),
+        )
+            .into_response(),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeletionStatusRequest {
+    receipt: String,
+}
+
+pub async fn deletion_status(
+    State(state): State<AppState>,
+    StrictJson(request): StrictJson<DeletionStatusRequest>,
+) -> Result<Json<DeletionStatus>, Error> {
+    Ok(Json(
+        state.auth_service.deletion_status(&request.receipt).await?,
+    ))
 }
 
 pub async fn verify(
@@ -411,15 +448,14 @@ fn session_cookies(outcome: &LoginOutcome) -> [(HeaderName, String); 2] {
 }
 
 /// Clears both cookies; the server-side row was already dropped.
-fn clear_session_cookies() -> [(HeaderName, &'static str); 2] {
-    [
-        (
-            header::SET_COOKIE,
-            "__Host-statesu_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; Secure",
-        ),
-        (
-            header::SET_COOKIE,
-            "__Host-statesu_csrf=; Max-Age=0; Path=/; SameSite=Lax; Secure",
-        ),
-    ]
+fn with_cleared_session(mut response: Response) -> Response {
+    for value in [
+        "__Host-statesu_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; Secure",
+        "__Host-statesu_csrf=; Max-Age=0; Path=/; SameSite=Lax; Secure",
+    ] {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, HeaderValue::from_static(value));
+    }
+    response
 }

@@ -37,9 +37,11 @@ impl SessionRepository {
         user_id: &uuid::Uuid,
         now_unix: i64,
     ) -> Result<(), Error> {
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO sessions (token_hash, user_id, csrf_hash, created_at, last_seen_at, expires_at) \
-             VALUES (?, ?, ?, ?, ?, ?)",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (\
+                SELECT 1 FROM account_deletions WHERE owner_id = ?2\
+             )",
         )
         .bind(token_hash.as_slice())
         .bind(user_id.to_string())
@@ -50,6 +52,9 @@ impl SessionRepository {
         .execute(&self.pool)
         .await
         .map_err(|e| Error::Internal(crate::error::InternalError::new(e)))?;
+        if inserted.rows_affected() == 0 {
+            return Err(Error::InvalidCredentials);
+        }
         Ok(())
     }
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isValidPostPath, originFromSiteAddress } from '../src/lib/integration.js';
 import { removeMediaImages } from '../src/lib/media.js';
+import { draftProblem, importDraftRows, readMarkdownDraft } from '../src/lib/markdown.js';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -65,6 +66,72 @@ test('media removal preserves other images, ordinary links and code examples', (
 	const url = 'https://img.test/photo.webp';
 	const markdown = `![remove](${url})\n\n[download](${url})\n\n\`![example](${url})\`\n\n\`\`\`md\n![example](${url})\n\`\`\`\n\n![keep](https://other.test/photo.webp)`;
 	assert.equal(removeMediaImages(markdown, [url]), markdown.replace(`![remove](${url})`, ''));
+});
+
+test('Markdown import reads exported metadata and preserves the body without publishing', async () => {
+	const body = '\n# Heading\n\n![image](https://example.com/photo.webp)\n';
+	const header = [
+		'---', 'title: "Notes: \\"A\\" # B"', 'slug: "0"', 'status: published',
+		'published_at: 1700000000', '---', ''
+	].join('\n');
+	const file = new File(['\ufeff', (header + body).replaceAll('\n', '\r\n')], 'export.md');
+	assert.deepEqual(await readMarkdownDraft(file), {
+		title: 'Notes: "A" # B', slug: '0', content_markdown: body, status: 'draft'
+	});
+});
+
+test('plain Markdown keeps horizontal rules and uses an editable filename fallback', async () => {
+	const markdown = '---\n# A Markdown heading\n\n---\n';
+	const draft = await readMarkdownDraft(new File([markdown], 'Café Notes.MARKDOWN'));
+	assert.deepEqual(draft, {
+		title: 'Café Notes', slug: 'cafe-notes', content_markdown: markdown, status: 'draft'
+	});
+	assert.equal(draftProblem(draft), '');
+	assert.match(draftProblem({ ...draft, slug: 'Not a slug' }), /slug/);
+});
+
+test('unreadable or malformed Markdown files fail locally without dropping content', async () => {
+	await assert.rejects(readMarkdownDraft(new File(['# Hi'], 'post.txt')), /\.md or \.markdown/);
+	await assert.rejects(readMarkdownDraft(new File([Uint8Array.of(0xff)], 'post.md')), /UTF-8/);
+	await assert.rejects(readMarkdownDraft(new File(['---\ntitle: Unclosed\n'], 'post.md')), /closing delimiter/);
+	await assert.rejects(readMarkdownDraft(new File(['---\ntitle: [not text]\n---\n'], 'post.md')), /title must be text/);
+});
+
+test('Markdown bulk import pauses on 429 and leaves remaining files ready to resume', async () => {
+	const rows = ['one', 'two', 'three'].map((slug) => ({
+		draft: { title: slug, slug, content_markdown: `# ${slug}`, status: /** @type {'draft'} */ ('draft') },
+		error: '',
+		imported: false
+	}));
+	/** @type {string[]} */
+	const sent = [];
+	const firstPass = await importDraftRows(rows, async (draft) => {
+		sent.push(draft.slug);
+		if (draft.slug === 'two') {
+			return { ok: false, error: 'rate limit exceeded', status: 429, retryAfter: 45 };
+		}
+		return { ok: true, error: null, status: 201, retryAfter: null };
+	});
+	assert.deepEqual(sent, ['one', 'two']);
+	assert.equal(firstPass.aborted, false);
+	assert.match(firstPass.rateLimitedError, /Wait 45s.*remaining 2 files/);
+	assert.deepEqual(
+		rows.map(({ imported, error }) => ({ imported, error })),
+		[
+			{ imported: true, error: '' },
+			{ imported: false, error: '' },
+			{ imported: false, error: '' }
+		]
+	);
+
+	const remaining = rows.filter((row) => !row.imported);
+	const secondPass = await importDraftRows(remaining, async (draft) => {
+		sent.push(draft.slug);
+		return { ok: true, error: null, status: 201, retryAfter: null };
+	});
+	assert.deepEqual(sent, ['one', 'two', 'two', 'three']);
+	assert.equal(secondPass.rateLimitedError, '');
+	assert.ok(rows.every((row) => row.imported));
 });
 
 // Regression tests for the dashboard's website-integration panel rules: the

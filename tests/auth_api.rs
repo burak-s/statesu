@@ -435,6 +435,178 @@ async fn logout_revokes_the_session_and_clears_cookies() {
 }
 
 #[tokio::test]
+async fn account_deletion_requires_reauthentication_and_revokes_every_credential() {
+    use statesu::clock::Clock;
+
+    let app = TestApp::new().await;
+    common::register_and_verify(&app, EMAIL, PASSWORD).await;
+    let (cookie, csrf) = login_session(&app, EMAIL, PASSWORD).await;
+    let (other_cookie, other_csrf) = login_session(&app, EMAIL, PASSWORD).await;
+    let pat = common::create_pat(&app, &cookie, &csrf, true).await;
+    let cli_grant = cli_code(&app, &cookie, &csrf).await;
+    let blog = common::create_blog(&app, &pat, "Delete me", "delete-account")
+        .await
+        .json();
+    let blog_id = blog["id"].as_str().unwrap();
+    common::create_post(&app, &pat, blog_id, json!({
+        "slug": "published", "title": "Published", "content_markdown": "Some data", "status": "published",
+    })).await.status_check(StatusCode::CREATED);
+    let post_url = "/public/blogs/delete-account/posts/published";
+    let unaffected = common::register_token(&app, "unaffected@example.com", PASSWORD).await;
+    common::create_blog(&app, &unaffected, "Keep me", "unaffected")
+        .await
+        .status_check(StatusCode::CREATED);
+
+    let request = || {
+        json_request(
+            Method::POST,
+            "/auth/account/delete",
+            json!({ "password": PASSWORD }),
+        )
+    };
+    let mut missing_csrf = request();
+    missing_csrf
+        .headers_mut()
+        .insert("cookie", cookie_header(&cookie));
+    app.send(missing_csrf)
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "forbidden");
+    let mut with_pat = request();
+    with_pat.headers_mut().insert("authorization", bearer(&pat));
+    app.send(with_pat)
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "invalid token");
+    let mut foreign = session_authorized(request(), &cookie, &csrf);
+    foreign
+        .headers_mut()
+        .insert("origin", "https://foreign.example".parse().unwrap());
+    app.send(foreign)
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "forbidden");
+    app.send(session_authorized(
+        json_request(
+            Method::POST,
+            "/auth/account/delete",
+            json!({ "password": "Not my password" }),
+        ),
+        &cookie,
+        &csrf,
+    ))
+    .await
+    .assert_error(StatusCode::UNAUTHORIZED, "invalid credentials");
+    app.send(empty(Method::GET, post_url))
+        .await
+        .status_check(StatusCode::OK);
+
+    let queued = common::request_account_deletion(&app, &cookie, &csrf).await;
+    queued.status_check(StatusCode::ACCEPTED);
+    assert_eq!(queued.header("cache-control"), Some("no-store"));
+    let cookies: Vec<_> = queued.headers.get_all("set-cookie").iter().collect();
+    assert_eq!(cookies.len(), 2);
+    assert!(
+        cookies
+            .iter()
+            .all(|cookie| cookie.to_str().unwrap().contains("Max-Age=0"))
+    );
+    let body = queued.json();
+    let receipt = body["receipt"].as_str().unwrap();
+    assert_eq!(body["status"], "pending");
+    let stored_hash: Vec<u8> = sqlx::query_scalar("SELECT receipt_hash FROM account_deletions")
+        .fetch_one(&app.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored_hash, statesu::crypto::token::hash(receipt));
+
+    for (cookie, csrf) in [(&cookie, &csrf), (&other_cookie, &other_csrf)] {
+        app.send(session_authorized(
+            empty(Method::GET, "/auth/me"),
+            cookie,
+            csrf,
+        ))
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "invalid token");
+    }
+    common::authed(&app, Method::GET, "/blogs", &pat)
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "invalid token");
+    app.send(json_request(
+        Method::POST,
+        "/auth/cli/exchange",
+        cli_exchange(&cli_grant),
+    ))
+    .await
+    .assert_error(StatusCode::UNAUTHORIZED, "invalid token");
+    login(&app, EMAIL, PASSWORD)
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "invalid credentials");
+    app.send(empty(Method::GET, post_url))
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "blog not found");
+    assert_eq!(
+        common::deletion_status(&app, receipt).await.json(),
+        json!({
+            "status": "pending", "requested_at": NOW, "completed_at": null,
+        })
+    );
+    common::deletion_status(&app, &format!("su_del_{}", "0".repeat(64)))
+        .await
+        .assert_error(
+            StatusCode::NOT_FOUND,
+            "deletion receipt not found or expired",
+        );
+
+    app.clock.advance(120);
+    app.app
+        .state
+        .run_maintenance(app.clock.now())
+        .await
+        .unwrap();
+    let status = common::deletion_status(&app, receipt).await;
+    assert_eq!(status.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        status.json(),
+        json!({ "status": "complete", "requested_at": NOW, "completed_at": NOW + 120 })
+    );
+    for (statement, expected) in [
+        ("SELECT COUNT(*) FROM users", 1),
+        ("SELECT COUNT(*) FROM blogs", 1),
+        ("SELECT COUNT(*) FROM posts", 0),
+    ] {
+        let count: i64 = sqlx::query_scalar(statement)
+            .fetch_one(&app.app.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, expected);
+    }
+    app.send(empty(Method::GET, "/public/blogs/unaffected"))
+        .await
+        .status_check(StatusCode::OK);
+    common::authed(&app, Method::GET, "/blogs", &unaffected)
+        .await
+        .status_check(StatusCode::OK);
+    let receipt_owner: Option<String> =
+        sqlx::query_scalar("SELECT owner_id FROM account_deletions")
+            .fetch_one(&app.app.pool)
+            .await
+            .unwrap();
+    assert!(receipt_owner.is_none());
+    register(&app, EMAIL, PASSWORD)
+        .await
+        .status_check(StatusCode::ACCEPTED);
+
+    app.clock.advance(statesu::auth::DELETION_RECEIPT_TTL_SECS);
+    app.app
+        .state
+        .run_maintenance(app.clock.now())
+        .await
+        .unwrap();
+    common::deletion_status(&app, receipt).await.assert_error(
+        StatusCode::NOT_FOUND,
+        "deletion receipt not found or expired",
+    );
+}
+
+#[tokio::test]
 async fn personal_access_tokens_flow_the_content_api() {
     let app = TestApp::new().await;
     common::register_and_verify(&app, EMAIL, PASSWORD).await;

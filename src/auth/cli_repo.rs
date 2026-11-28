@@ -26,15 +26,23 @@ impl CliAuthorizationRepository {
             .execute(&self.pool)
             .await
             .map_err(|e| Error::Internal(InternalError::new(e)))?;
-        sqlx::query("INSERT INTO cli_authorizations (code_hash, user_id, challenge, redirect_uri, expires_at) VALUES (?, ?, ?, ?, ?)")
+        let inserted = sqlx::query(
+            "INSERT INTO cli_authorizations (code_hash, user_id, challenge, redirect_uri, expires_at) \
+             SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (\
+                SELECT 1 FROM account_deletions WHERE owner_id = ?2\
+             )",
+        )
             .bind(code_hash.as_slice())
             .bind(user_id.to_string())
             .bind(challenge)
             .bind(redirect_uri)
-            .bind(now + 120)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| Error::Internal(InternalError::new(e)))?;
+        .bind(now + 120)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Internal(InternalError::new(e)))?;
+        if inserted.rows_affected() == 0 {
+            return Err(Error::InvalidToken);
+        }
         Ok(())
     }
 

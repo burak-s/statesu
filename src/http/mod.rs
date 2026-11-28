@@ -19,6 +19,7 @@ pub mod auth;
 pub mod blog;
 pub mod client_ip;
 pub mod error;
+mod export;
 pub mod json_body;
 pub mod media;
 pub mod post;
@@ -35,6 +36,7 @@ pub struct AppState {
     pub auth_service: crate::auth::service::AuthService,
     pub blogs: crate::blog::service::BlogService,
     pub posts: crate::post::service::PostService,
+    pub(crate) exports: crate::export::ExportService,
     pub media: crate::media::service::MediaService,
     pub assets: Arc<dyn static_files::StaticAssets>,
     /// Verification mail delivery; never called outside register/resend.
@@ -43,6 +45,14 @@ pub struct AppState {
     pub concurrency_gate: Arc<Semaphore>,
     /// Content-Security-Policy for the docs responses.
     pub csp: Arc<str>,
+}
+
+impl AppState {
+    pub async fn run_maintenance(&self, now: i64) -> Result<(), Error> {
+        let media_result = self.media.run_maintenance(now).await;
+        self.auth_service.finish_deletions(now).await?;
+        media_result
+    }
 }
 
 #[derive(Clone)]
@@ -65,11 +75,14 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Decode/encode plus provider round-trips run inside one upload request;
 /// the connection drops long before the work could finish without one.
 const MEDIA_UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+const EXPORT_BUILD_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// JSON body limits: auth endpoints accept 16 KiB, blog/post endpoints
-/// accept 256 KiB so imported Markdown files fit.
 const AUTH_BODY_LIMIT: usize = 16 * 1024;
 const CMS_BODY_LIMIT: usize = 256 * 1024;
+// Valid Markdown and titles can double in size when JSON escapes quotes,
+// backslashes or newlines. Leave room for the slug, status and object keys.
+const POST_BODY_LIMIT: usize =
+    2 * (crate::post::service::MAX_CONTENT_BYTES + crate::post::service::MAX_TITLE_BYTES) + 1024;
 
 const X_FORWARDED_FOR: &str = "x-forwarded-for";
 
@@ -85,6 +98,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/cli/revoke", post(auth::revoke_cli_token))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
+        .route("/auth/export/posts", get(export::posts))
+        .route("/auth/export/account", post(export::account))
+        .route("/auth/account/delete", post(auth::delete_account))
+        .route("/auth/account/deletion-status", post(auth::deletion_status))
         .route("/auth/verify", post(auth::verify))
         .route("/auth/resend", post(auth::resend))
         .route("/auth/pats", post(auth::create_pat).get(auth::list_pats))
@@ -259,7 +276,9 @@ pub async fn request_core(State(state): State<AppState>, request: Request, next:
     let path = request.uri().path().to_owned();
     // Media processing plus storage round-traps run inside one request:
     // uploads get their own, longer window.
-    let timeout = if is_media_upload(request.method(), &path) {
+    let timeout = if matches!(path.as_str(), "/auth/export/posts" | "/auth/export/account") {
+        EXPORT_BUILD_TIMEOUT
+    } else if is_media_upload(request.method(), &path) {
         MEDIA_UPLOAD_TIMEOUT
     } else if is_write {
         WRITE_TIMEOUT
@@ -277,12 +296,11 @@ pub async fn request_core(State(state): State<AppState>, request: Request, next:
 }
 
 fn is_media_upload(method: &Method, path: &str) -> bool {
-    method == Method::POST && media_root_path(path) == Some("media")
+    method == Method::POST && blog_subresource(path) == Some("media")
 }
 
-/// The segment that tags a `/blogs/{blog_id}/{segment}` management path,
-/// deciding body limits and timeouts for the media upload.
-fn media_root_path(path: &str) -> Option<&str> {
+/// The segment that tags a `/blogs/{blog_id}/{segment}` management path.
+fn blog_subresource(path: &str) -> Option<&str> {
     let mut segments = path.split('/').filter(|segment| !segment.is_empty());
     if segments.next() != Some("blogs") {
         return None;
@@ -298,6 +316,8 @@ fn body_limit_for(state: &AppState, method: &Method, path: &str) -> Option<usize
                 Some(AUTH_BODY_LIMIT)
             } else if is_media_upload(method, path) {
                 Some(state.config.max_media_bytes)
+            } else if blog_subresource(path) == Some("posts") {
+                Some(POST_BODY_LIMIT)
             } else if path.starts_with("/blogs") {
                 Some(CMS_BODY_LIMIT)
             } else {
@@ -337,6 +357,9 @@ fn class_for_method(method: &Method, path: &str) -> RouteClass {
             | "/auth/login"
             | "/auth/verify"
             | "/auth/resend"
+            | "/auth/account/delete"
+            | "/auth/account/deletion-status"
+            | "/auth/export/account"
             | "/auth/cli/authorize"
             | "/auth/cli/exchange"
     ) {

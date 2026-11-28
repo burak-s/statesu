@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+use crate::auth::ACCOUNT_DELETE_DRAIN_SECS;
 use crate::blog::repo::BlogRepository;
 use crate::clock::Clock;
 use crate::crypto::secret::SecretCipher;
@@ -37,6 +38,9 @@ use crate::storage::{BucketConnection, StorageFactory};
 /// Durability budget for cleanup retries: capped backoff keeps failures
 /// visible without unbounded background cost.
 const MAX_JOB_ATTEMPTS: i64 = 8;
+/// Revoked or under-scoped custom-bucket credentials during account deletion
+/// get one retry (for brief IAM propagation) before being abandoned.
+const MAX_CUSTOM_AUTH_ATTEMPTS: i64 = 2;
 const JOB_BACKOFF_BASE_SECS: i64 = 30;
 const JOB_BACKOFF_CAP_SECS: i64 = 3600;
 /// An upload stuck in `uploading` for this long died mid-request; its
@@ -455,17 +459,17 @@ impl MediaService {
             .chain(variant_keys.iter().map(|(key, _)| key.clone()))
             .collect();
 
-        let job_id = self
-            .schedule_cleanup(
-                owner_id,
-                CleanupMode::Upload,
-                id,
-                blog_id,
-                &storage,
-                cleanup_keys,
-                now + STALE_UPLOAD_AFTER_SECS,
-            )
-            .await?;
+        let job = self.prepare_cleanup(
+            owner_id,
+            CleanupMode::Upload,
+            id,
+            blog_id,
+            &storage,
+            &cleanup_keys,
+            now + STALE_UPLOAD_AFTER_SECS,
+        )?;
+        self.media.insert_job(&job).await?;
+        let job_id = job.id;
 
         // Heavy codecs run off the request task, throttled by permits so
         // concurrent uploads cannot starve the rest of the runtime.
@@ -541,7 +545,16 @@ impl MediaService {
             .await
         {
             let detail = if matches!(fail, Error::Forbidden) {
-                "processed output exceeds the user media budget"
+                if self
+                    .media
+                    .is_account_deleting(owner_id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    "account deletion in progress"
+                } else {
+                    "processed output exceeds the user media budget"
+                }
             } else {
                 "media finalize failed"
             };
@@ -645,69 +658,67 @@ impl MediaService {
             .find_for_owner(owner_id, &blog_id, &media_id)
             .await?
             .ok_or(Error::MediaNotFound)?;
-        let variants = self.media.variants_for(&row.id).await?;
-        let keys: Vec<String> = variants
-            .iter()
-            .map(|variant| variant.object_key.clone())
-            .collect();
-        let now = self.clock.now();
-        // The row's own commit-time snapshot decides where the objects
-        // live; the connection row (current preference) is only a fallback
-        // for rows that predate a broken snapshot.
-        let resolved = self.resolve_row_storage(&row).await;
-        if resolved.is_none() {
-            // Unresolvable storage is never a quiet success: the row
-            // leaves the public surface at once and the object paths
-            // stay tracked in a durable job that waits for the storage
-            // identity to return, then finishes the deletion.
-            let location = row
-                .storage_location
-                .as_deref()
-                .and_then(|blob| serde_json::from_slice::<ServerLocation>(blob).ok());
-            let job = self.unresolved_cleanup_job(
-                owner_id,
-                blog_id,
-                CleanupMode::Delete,
-                Some(row.id),
-                row.connection_id,
-                location,
-                keys,
-                now + 1,
-            );
-            self.media.insert_job(&job.to_insert()).await?;
-            self.media
-                .mark_for_deletion(&row.id, &blog_id, owner_id)
-                .await?;
-            return Ok(());
-        }
-        let storage = resolved.expect("checked");
-        let job_id = self
-            .schedule_cleanup(
-                owner_id,
-                CleanupMode::Delete,
-                row.id,
-                blog_id,
-                &storage,
-                keys.clone(),
-                now + 1,
-            )
+        let plan = self
+            .prepare_media_delete(&row, self.clock.now() + 1)
             .await?;
+        self.media.insert_job(&plan.job).await?;
         self.media
             .mark_for_deletion(&row.id, &blog_id, owner_id)
             .await?;
-        {
+        if let Some(storage) = plan.storage {
             let store = self.factory.store_for(&storage.connection)?;
             let mut all_deleted = true;
-            for key in &keys {
+            for key in &plan.keys {
                 if store.delete(key).await.is_err() {
                     all_deleted = false;
                 }
             }
             if all_deleted {
-                self.media.complete_deletion(&row.id, &job_id).await?;
+                self.media.complete_deletion(&row.id, &plan.job.id).await?;
             }
         }
         Ok(())
+    }
+
+    async fn prepare_media_delete(
+        &self,
+        row: &MediaRow,
+        due_at: i64,
+    ) -> Result<MediaDeletePlan, Error> {
+        let keys: Vec<_> = self
+            .media
+            .variants_for(&row.id)
+            .await?
+            .into_iter()
+            .map(|variant| variant.object_key)
+            .collect();
+        let storage = self.resolve_row_storage(row).await;
+        let job = match &storage {
+            Some(storage) => self.prepare_cleanup(
+                &row.owner_id,
+                CleanupMode::Delete,
+                row.id,
+                row.blog_id,
+                storage,
+                &keys,
+                due_at,
+            )?,
+            None => self
+                .unresolved_cleanup_job(
+                    &row.owner_id,
+                    row.blog_id,
+                    CleanupMode::Delete,
+                    Some(row.id),
+                    row.connection_id,
+                    row.storage_location
+                        .as_deref()
+                        .and_then(|blob| serde_json::from_slice(blob).ok()),
+                    keys.clone(),
+                    due_at,
+                )
+                .to_insert(),
+        };
+        Ok(MediaDeletePlan { job, storage, keys })
     }
 
     /// Public delivery metadata: for every referenced `ready` media record
@@ -904,6 +915,7 @@ impl MediaService {
                 job_id,
                 owner_id,
                 blog_id,
+                media_id: None,
                 payload: serde_json::json!({
                     "mode": CleanupMode::Blog,
                     "paths": paths,
@@ -955,8 +967,17 @@ impl MediaService {
             self.media.release(&row.id, now).await?;
         }
 
-        // 2) Due cleanup jobs: one snapshot payload per job means storage
-        // resolution never depends on rows, connections or config state.
+        // 2) Drop idle custom-bucket rows for deleting accounts that opted to
+        // keep their own bucket files, then queue remaining storage cleanup
+        // without discarding connections or jumping ahead of in-flight uploads.
+        let drain_cutoff = now.saturating_sub(ACCOUNT_DELETE_DRAIN_SECS);
+        self.media.drop_opted_out_custom_media(drain_cutoff).await?;
+        for row in self.media.account_cleanup_rows(drain_cutoff).await? {
+            let plan = self.prepare_media_delete(&row, now).await?;
+            self.media.insert_account_cleanup(&plan.job).await?;
+        }
+
+        // 3) Execute due jobs, including those from before an account deletion.
         let jobs = self.media.due_jobs(now, MAX_JOB_ATTEMPTS).await?;
         for job in jobs {
             self.run_cleanup_job(&job, now).await?;
@@ -971,6 +992,11 @@ impl MediaService {
             Err(_) => {
                 // Corrupt payloads burn their remaining attempts for
                 // visibility but stop consuming retries early.
+                tracing::error!(
+                    job_id = %job.id,
+                    owner_id = %job.owner_id,
+                    "corrupt media cleanup job payload"
+                );
                 self.media
                     .schedule_retry(&job.id, MAX_JOB_ATTEMPTS + 1, now, "corrupt payload")
                     .await?;
@@ -993,20 +1019,17 @@ impl MediaService {
                     // could be live right now; never delete blind —
                     // leave the job for a later retry.
                     Err(_) => {
-                        let attempts = job.attempts + 1;
-                        self.media
-                            .schedule_retry(
-                                &job.id,
-                                attempts,
-                                now + backoff_secs(attempts),
-                                "media status unreadable",
-                            )
+                        self.retry_cleanup(job, now, "media status unreadable")
                             .await?;
                         return Ok(());
                     }
                 }
             }
         }
+        if payload.paths.is_empty() {
+            return self.finish_cleanup_job(job, &payload).await;
+        }
+
         // Custom connection rows are per-blog, so Blog-mode payloads (the
         // blog row is already gone at run time) always run on their sealed
         // material; Delete/Upload payloads first refresh from the live
@@ -1029,7 +1052,7 @@ impl MediaService {
         };
         let connection = match fresh {
             Some(resolved) => resolved.connection,
-            None => match payload.storage {
+            None => match &payload.storage {
                 // Sealed custom credentials; the payload decided to keep
                 // them, so the server bucket is never consulted here.
                 Some(material) => match material.open(&self.secrets, &job.id) {
@@ -1062,41 +1085,98 @@ impl MediaService {
                 },
             },
         };
-        let Ok(store) = self.factory.store_for(&connection) else {
-            return Ok(());
+        let store = match self.factory.store_for(&connection) {
+            Ok(store) => store,
+            Err(err) => {
+                return self
+                    .handle_cleanup_failure(job, &payload, now, &err.to_string(), false)
+                    .await;
+            }
         };
         let mut first_error: Option<String> = None;
+        let mut auth_rejected = false;
         for path in &payload.paths {
             if let Err(err) = store.delete(path).await {
+                if matches!(err, Error::ConnectionInvalid) {
+                    auth_rejected = true;
+                    first_error.get_or_insert(err.to_string());
+                    break;
+                }
                 first_error.get_or_insert(err.to_string());
             }
         }
         if let Some(detail) = first_error {
-            let attempts = job.attempts + 1;
-            self.media
-                .schedule_retry(
-                    &job.id,
-                    attempts,
-                    now + backoff_secs(attempts),
-                    &truncate_detail(&detail),
-                )
-                .await?;
-            return Ok(());
+            return self
+                .handle_cleanup_failure(job, &payload, now, &detail, auth_rejected)
+                .await;
         }
-        // Paths are gone; finish the mode's record bookkeeping.
-        match payload.mode {
-            CleanupMode::Upload | CleanupMode::Delete => {
-                if let Some(media_id) = payload.media_id {
-                    self.media.complete_deletion(&media_id, &job.id).await?;
-                } else {
-                    self.media.delete_job(&job.id).await?;
-                }
-            }
-            CleanupMode::Blog => {
-                self.media.delete_job(&job.id).await?;
+        self.finish_cleanup_job(job, &payload).await
+    }
+
+    async fn handle_cleanup_failure(
+        &self,
+        job: &MediaJobRow,
+        payload: &CleanupPayload,
+        now: i64,
+        detail: &str,
+        auth_rejected: bool,
+    ) -> Result<(), Error> {
+        // Server-bucket jobs stay durable until Statesu removes its own objects.
+        // External user-owned buckets cannot be allowed to hold account deletion
+        // hostage forever when credentials are revoked or the bucket is gone.
+        if payload.is_custom_bucket() && self.media.is_account_deleting(&job.owner_id).await? {
+            let next_attempts = job.attempts + 1;
+            let exhausted = if auth_rejected {
+                next_attempts >= MAX_CUSTOM_AUTH_ATTEMPTS
+            } else {
+                next_attempts >= MAX_JOB_ATTEMPTS
+            };
+            if exhausted {
+                tracing::warn!(
+                    job_id = %job.id,
+                    owner_id = %job.owner_id,
+                    attempts = next_attempts,
+                    auth_rejected,
+                    "abandoning unreachable custom-bucket cleanup for deleting account"
+                );
+                let media_id = match payload.mode {
+                    CleanupMode::Upload | CleanupMode::Delete => payload.media_id.as_ref(),
+                    CleanupMode::Blog => None,
+                };
+                return self
+                    .media
+                    .abandon_external_cleanup(&job.owner_id, media_id, &job.id)
+                    .await;
             }
         }
-        Ok(())
+        self.retry_cleanup(job, now, detail).await
+    }
+
+    async fn finish_cleanup_job(
+        &self,
+        job: &MediaJobRow,
+        payload: &CleanupPayload,
+    ) -> Result<(), Error> {
+        match (payload.mode, payload.media_id) {
+            (CleanupMode::Upload | CleanupMode::Delete, Some(media_id)) => {
+                self.media.complete_deletion(&media_id, &job.id).await
+            }
+            _ => self.media.delete_job(&job.id).await,
+        }
+    }
+
+    async fn retry_cleanup(&self, job: &MediaJobRow, now: i64, detail: &str) -> Result<(), Error> {
+        // Ordinary jobs stop at the budget; jobs for locked accounts keep
+        // retrying at the cap. Corrupt payloads use a distinct sentinel.
+        let attempts = (job.attempts + 1).min(MAX_JOB_ATTEMPTS);
+        self.media
+            .schedule_retry(
+                &job.id,
+                attempts,
+                now + backoff_secs(attempts),
+                &truncate_detail(detail),
+            )
+            .await
     }
 
     /// Configuration-dependent failures never consume attempts: the job
@@ -1140,18 +1220,18 @@ impl MediaService {
     /// snapshots the sealed connection material of the resolved storage,
     /// so cleanup always targets the exact bucket the objects were
     /// written to — no matter what happens to preferences, connections,
-    /// rows or config afterwards. Returns the job id so inline fast paths
-    /// can remove it later.
-    async fn schedule_cleanup(
+    /// rows or config afterwards. Callers persist the job before writing
+    /// or deleting any object.
+    fn prepare_cleanup(
         &self,
         owner_id: &Uuid,
         mode: CleanupMode,
         media_id: Uuid,
         blog_id: Uuid,
         storage: &ResolvedStorage,
-        paths: Vec<String>,
+        paths: &[String],
         due_at: i64,
-    ) -> Result<Uuid, Error> {
+    ) -> Result<MediaJobInsert, Error> {
         let job_id = Uuid::now_v7();
         let material = match storage.connection_id {
             Some(_) => Some(self.job_material(storage, &job_id)?),
@@ -1167,19 +1247,16 @@ impl MediaService {
             "server_location": ServerLocation::of(storage),
         })
         .to_string();
-        self.media
-            .insert_job(&MediaJobInsert {
-                id: job_id,
-                owner_id: *owner_id,
-                media_id: Some(media_id),
-                blog_id: Some(blog_id),
-                kind: "cleanup",
-                payload,
-                next_run_at: due_at,
-                created_at: self.clock.now(),
-            })
-            .await?;
-        Ok(job_id)
+        Ok(MediaJobInsert {
+            id: job_id,
+            owner_id: *owner_id,
+            media_id: Some(media_id),
+            blog_id: Some(blog_id),
+            kind: "cleanup",
+            payload,
+            next_run_at: due_at,
+            created_at: self.clock.now(),
+        })
     }
 
     /// Durable cleanup job for paths whose storage cannot be resolved at
@@ -1206,6 +1283,7 @@ impl MediaService {
             job_id,
             owner_id: *owner_id,
             blog_id,
+            media_id,
             payload: serde_json::json!({
                 "mode": mode,
                 "paths": paths,
@@ -1349,6 +1427,12 @@ struct CleanupPayload {
     server_location: Option<ServerLocation>,
 }
 
+impl CleanupPayload {
+    fn is_custom_bucket(&self) -> bool {
+        self.connection_id.is_some() || self.storage.is_some()
+    }
+}
+
 /// Location identity of one server-bucket row: pins the bucket without
 /// ever copying server secrets into the database; credentials always
 /// resolve from the current configuration when the identity still exists.
@@ -1410,6 +1494,13 @@ pub struct PreparedCleanupJob {
     blog_id: Uuid,
     payload: String,
     due_at: i64,
+    media_id: Option<Uuid>,
+}
+
+struct MediaDeletePlan {
+    job: MediaJobInsert,
+    storage: Option<ResolvedStorage>,
+    keys: Vec<String>,
 }
 
 impl PreparedCleanupJob {
@@ -1418,7 +1509,7 @@ impl PreparedCleanupJob {
         MediaJobInsert {
             id: self.job_id,
             owner_id: self.owner_id,
-            media_id: None,
+            media_id: self.media_id,
             blog_id: Some(self.blog_id),
             kind: "cleanup",
             payload: self.payload.clone(),

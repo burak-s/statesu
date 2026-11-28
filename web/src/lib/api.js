@@ -23,17 +23,17 @@ function readCsrfToken() {
 export const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
- * @typedef {{ ok: true, data: any | null, error: null, unauthorized: false }} OkResult
- * @typedef {{ ok: false, data: any | null, error: string, unauthorized: boolean }} ErrResult
+ * @typedef {{ ok: true, data: any | null, error: null, unauthorized: false, status: number, retryAfter: null }} OkResult
+ * @typedef {{ ok: false, data: any | null, error: string, unauthorized: boolean, status: number, retryAfter: number | null }} ErrResult
  * @typedef {OkResult | ErrResult} Result
  */
 
 /**
  * @param {string} path
- * @param {{ method?: string, body?: unknown }} [options]
+ * @param {{ method?: string, body?: unknown, responseType?: 'json' | 'blob' }} [options]
  * @returns {Promise<Result>}
  */
-export async function request(path, { method = 'GET', body } = {}) {
+export async function request(path, { method = 'GET', body, responseType = 'json' } = {}) {
 	const unsafe = UNSAFE_METHODS.has(method.toUpperCase());
 	let response;
 	try {
@@ -48,22 +48,10 @@ export async function request(path, { method = 'GET', body } = {}) {
 			body: body === undefined ? undefined : JSON.stringify(body)
 		});
 	} catch {
-		return { ok: false, data: null, error: 'network error — is the API running?', unauthorized: false };
+		return { ok: false, data: null, error: 'network error — is the API running?', unauthorized: false, status: 0, retryAfter: null };
 	}
 
-	let data = null;
-	try {
-		data = await response.json();
-	} catch {
-		// 204-style responses have no body; that is fine.
-	}
-	if (response.status === 401) {
-		return { ok: false, data, error: data?.error ?? 'unauthorized', unauthorized: true };
-	}
-	if (!response.ok) {
-		return { ok: false, data, error: data?.error ?? `request failed with ${response.status}`, unauthorized: false };
-	}
-	return { ok: true, data, error: null, unauthorized: false };
+	return readResponse(response, responseType);
 }
 
 /**
@@ -82,19 +70,29 @@ export async function requestRaw(path, { method = 'POST', body } = {}) {
 			body
 		});
 	} catch {
-		return { ok: false, data: null, error: 'network error — is the API running?', unauthorized: false };
+		return { ok: false, data: null, error: 'network error — is the API running?', unauthorized: false, status: 0, retryAfter: null };
 	}
+	return readResponse(response, 'json');
+}
+
+/** @param {Response} response @param {'json' | 'blob'} responseType @returns {Promise<Result>} */
+async function readResponse(response, responseType) {
+	const retryHeader = response.headers?.get('retry-after');
+	const retryAfter = retryHeader && /^\d+$/.test(retryHeader.trim()) ? Number(retryHeader.trim()) : null;
 	let data = null;
 	try {
-		data = await response.json();
+		data = await (response.ok && responseType === 'blob' ? response.blob() : response.json());
 	} catch {
-		// a failure shape never conceptually appears here.
+		if (response.ok && responseType === 'blob') {
+			return { ok: false, data, error: 'The download was interrupted. Try again.', unauthorized: false, status: response.status, retryAfter: null };
+		}
+		// Some JSON responses (including 204) have no body.
 	}
 	if (response.status === 401) {
-		return { ok: false, data, error: data?.error ?? 'unauthorized', unauthorized: true };
+		return { ok: false, data, error: data?.error ?? 'unauthorized', unauthorized: true, status: response.status, retryAfter };
 	}
 	if (!response.ok) {
-		return { ok: false, data, error: data?.error ?? `request failed with ${response.status}`, unauthorized: false };
+		return { ok: false, data, error: data?.error ?? `request failed with ${response.status}`, unauthorized: false, status: response.status, retryAfter };
 	}
-	return { ok: true, data, error: null, unauthorized: false };
+	return { ok: true, data, error: null, unauthorized: false, status: response.status, retryAfter: null };
 }

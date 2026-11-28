@@ -3,6 +3,7 @@
 	import { isValidPostPath, originFromSiteAddress } from '#lib/integration.js';
 	import { buildMediaRenderer } from '../../embed/media-renderer.js';
 	import { removeMediaImages } from '#lib/media.js';
+	import { draftProblem, importDraftRows, readMarkdownDraft } from '#lib/markdown.js';
 	import Turnstile from '#lib/components/Turnstile.svelte';
 	import EmbedAppearance from '#lib/components/EmbedAppearance.svelte';
 
@@ -39,18 +40,25 @@
 
 	// Blogs ------------------------------------------------------------------
 	// Views ------------------------------------------------------------------
-	/** @type {{ id: 'blogs'|'posts'|'settings'|'tokens', label: string, needsBlog?: boolean }[]} */
+	/** @typedef {'blogs'|'posts'|'settings'|'tokens'|'data'} View */
+	/** @type {{ id: View, label: string, description: string, needsBlog?: boolean }[]} */
 	const VIEWS = [
-		{ id: 'blogs', label: 'Blogs' },
-		{ id: 'posts', label: 'Posts', needsBlog: true },
-		{ id: 'settings', label: 'Settings', needsBlog: true },
-		{ id: 'tokens', label: 'API tokens' }
+		{ id: 'blogs', label: 'Blogs', description: 'Manage your blogs and choose one to work on.' },
+		{ id: 'posts', label: 'Posts', description: 'Write, edit, and publish your posts.', needsBlog: true },
+		{ id: 'settings', label: 'Settings', description: 'Configure your blog, website, and embedded posts.', needsBlog: true },
+		{ id: 'tokens', label: 'API tokens', description: 'Manage access for CLI tools and scripts.' },
+		{ id: 'data', label: 'Data', description: 'Import Markdown, export your data, or delete your account.' }
 	];
-	/** @type {'blogs'|'posts'|'settings'|'tokens'} */
+	/** @type {View} */
 	let view = $state('blogs');
+	const activeView = $derived(VIEWS.find((item) => item.id === view));
 
-	/** @param {'blogs'|'posts'|'settings'|'tokens'} next */
+	/** @param {View} next */
 	function openView(next) {
+		if (next !== 'data') {
+			exportPassword = '';
+			if (!deletionBusy) resetDeletionForm();
+		}
 		if ((next === 'posts' || next === 'settings') && !selectedBlogId && blogs.length) {
 			selectedBlogId = blogs[0].id;
 		}
@@ -152,6 +160,45 @@
 	let editorError = $state('');
 	let busy = $state(false);
 
+	// Post data --------------------------------------------------------------
+	const MAX_IMPORT_FILES = 50;
+	/** @type {{ name: string, draft: import('#lib/markdown.js').Draft|null, error: string, imported: boolean }[]} */
+	let importRows = $state([]);
+	/** @type {string|null} */
+	let importBlogId = $state(null);
+	const importTarget = $derived(blogs.find((blog) => blog.id === (importBlogId ?? selectedBlogId))?.id ?? null);
+	let readingMarkdown = $state(false);
+	let importBusy = $state(false);
+	let importError = $state('');
+	/** @type {'posts' | 'account' | null} */
+	let exporting = $state(null);
+	let postsExportError = $state('');
+	let accountExportError = $state('');
+	let exportPassword = $state('');
+	const importProblems = $derived.by(() => {
+		const counts = new Map();
+		for (const { draft, imported } of importRows) {
+			if (draft && !imported) counts.set(draft.slug, (counts.get(draft.slug) ?? 0) + 1);
+		}
+		return importRows.map(({ draft, imported }) => draft && !imported
+			? draftProblem(draft) || (counts.get(draft.slug) > 1 ? 'Another selected file has this slug.' : '')
+			: '');
+	});
+	const importReady = $derived(importRows.filter(({ draft, imported }, index) => draft && !imported && !importProblems[index]).length);
+	const importedCount = $derived(importRows.filter(({ imported }) => imported).length);
+
+	// Account deletion -------------------------------------------------------
+	let confirmDeletion = $state(false);
+	let deleteCustomBucketMedia = $state(true);
+	let deletionPassword = $state('');
+	let deletionConfirmation = $state('');
+	let deletionBusy = $state(false);
+	let deletionError = $state('');
+	let showDeletionStatus = $state(false);
+	let deletionReceipt = $state('');
+	/** @type {{ status: 'pending' | 'needs_attention' | 'complete', completed_at?: number|null, external_cleanup_incomplete?: boolean } | null} */
+	let deletionStatus = $state(null);
+
 	// Media ------------------------------------------------------------------
 	/** @type {{ id: string, mime: string, status: string, width: number|null, height: number|null, stored_bytes: number, public_url: string|null, variants: { label: string, public_url: string, width: number|null, height: number|null }[], delete_warned?: boolean }[]} */
 	let media = $state([]);
@@ -205,18 +252,27 @@
 		}
 	}
 
+	function clearSession() {
+		me = null;
+		pats = [];
+		freshPat = null;
+		blogs = [];
+		selectedBlogId = null;
+		posts = [];
+		editor = null;
+		importRows = [];
+		importBlogId = null;
+		readingMarkdown = importBusy = false;
+		exporting = null;
+		importError = postsExportError = accountExportError = exportPassword = '';
+		resetDeletionForm();
+	}
+
 	/** @param {{ unauthorized?: boolean }|undefined|null} result @returns {boolean} */
 	function signedOut(result) {
-		if (result?.unauthorized) {
-			me = null;
-			pats = [];
-			blogs = [];
-			selectedBlogId = null;
-			posts = [];
-			editor = null;
-			return true;
-		}
-		return false;
+		if (!result?.unauthorized) return false;
+		clearSession();
+		return true;
 	}
 
 	/** @param {SubmitEvent} event */
@@ -358,7 +414,7 @@
 		await selectBlog(nextId, view);
 	}
 
-	/** @param {string|null} id @param {'blogs'|'posts'|'settings'|'tokens'} nextView */
+	/** @param {string|null} id @param {View} nextView */
 	async function selectBlog(id, nextView = 'posts') {
 		selectedBlogId = id;
 		view = nextView;
@@ -872,14 +928,138 @@
 		await selectBlog(selectedBlogId);
 	}
 
+	/** @param {Event} event */
+	async function chooseMarkdown(event) {
+		const input = /** @type {HTMLInputElement} */ (event.currentTarget);
+		const files = Array.from(input.files ?? []);
+		input.value = '';
+		if (!files.length) return;
+		importRows = [];
+		importError = '';
+		if (files.length > MAX_IMPORT_FILES) {
+			importError = `Choose up to ${MAX_IMPORT_FILES} files at a time.`;
+			return;
+		}
+		const account = me;
+		readingMarkdown = true;
+		const rows = await Promise.all(files.map(async (file) => {
+			try {
+				return { name: file.name, draft: await readMarkdownDraft(file), error: '', imported: false };
+			} catch (error) {
+				return { name: file.name, draft: null, error: error instanceof Error ? error.message : 'Could not read this file.', imported: false };
+			}
+		}));
+		if (me !== account) return;
+		importRows = rows;
+		readingMarkdown = false;
+	}
+
+	async function importMarkdown() {
+		if (!importTarget || !importReady || importBusy) return;
+		const account = me;
+		const path = `/blogs/${importTarget}/posts`;
+		importBlogId = importTarget;
+		importError = '';
+		const rows = importRows.filter(({ draft, imported }, index) => draft && !imported && !importProblems[index]);
+		importBusy = true;
+		const outcome = await importDraftRows(
+			rows,
+			(draft) => request(path, { method: 'POST', body: draft }),
+			(result) => me !== account || signedOut(result)
+		);
+		if (outcome.aborted) return;
+		importError = outcome.rateLimitedError;
+		importBusy = false;
+	}
+
+	/** @param {'posts' | 'account'} kind */
+	async function downloadExport(kind) {
+		const isAccount = kind === 'account';
+		if (exporting || (isAccount && !exportPassword)) return;
+		const account = me;
+		exporting = kind;
+		postsExportError = accountExportError = '';
+		const options = isAccount ? { method: 'POST', body: { password: exportPassword } } : {};
+		if (isAccount) exportPassword = '';
+		const result = await request(`/auth/export/${kind}`, { ...options, responseType: 'blob' });
+		if (me !== account) return;
+		exporting = null;
+		if (!result.ok) {
+			if (isAccount && result.error === 'invalid credentials') accountExportError = 'The current password is incorrect.';
+			else if (!signedOut(result)) {
+				const error = result.error === 'service unavailable'
+					? 'Exports are busy. Try again shortly.'
+					: result.status === 429 && result.retryAfter
+						? `Too many requests. Wait ${result.retryAfter}s and try again.`
+						: result.error;
+				if (isAccount) accountExportError = error;
+				else postsExportError = error;
+			}
+			return;
+		}
+		const url = URL.createObjectURL(result.data);
+		const link = document.createElement('a');
+		link.href = url;
+		link.download = `statesu-${kind}.zip`;
+		link.click();
+		setTimeout(() => URL.revokeObjectURL(url), 60_000);
+	}
+
+	function resetDeletionForm() {
+		confirmDeletion = false;
+		deleteCustomBucketMedia = true;
+		deletionConfirmation = deletionPassword = deletionError = '';
+	}
+
+	/** @param {SubmitEvent} event */
+	async function deleteAccount(event) {
+		event.preventDefault();
+		if (deletionBusy || !deletionPassword || deletionConfirmation !== 'DELETE') return;
+		deletionBusy = true;
+		deletionError = '';
+		const result = await request('/auth/account/delete', {
+			method: 'POST',
+			body: {
+				password: deletionPassword,
+				delete_custom_bucket_media: deleteCustomBucketMedia
+			}
+		});
+		deletionBusy = false;
+		deletionPassword = '';
+		if (!result.ok) {
+			if (result.error === 'invalid credentials') deletionError = 'The current password is incorrect.';
+			else if (!signedOut(result)) deletionError = result.error;
+			return;
+		}
+		clearSession();
+		deletionReceipt = result.data.receipt;
+		deletionStatus = { status: 'pending' };
+		showDeletionStatus = true;
+	}
+
+	/** @param {SubmitEvent} event */
+	async function checkDeletionStatus(event) {
+		event.preventDefault();
+		if (!deletionReceipt.trim() || deletionBusy) return;
+		deletionBusy = true;
+		deletionError = '';
+		const result = await request('/auth/account/deletion-status', {
+			method: 'POST', body: { receipt: deletionReceipt.trim() }
+		});
+		deletionBusy = false;
+		deletionStatus = result.ok ? result.data : null;
+		deletionError = result.error ?? '';
+	}
+
+	function closeDeletionStatus() {
+		deletionReceipt = deletionError = '';
+		deletionStatus = null;
+		showDeletionStatus = false;
+	}
+
 	async function signOut() {
 		await request('/auth/logout', { method: 'POST' });
-		me = null;
-		pats = [];
-		blogs = [];
-		selectedBlogId = null;
-		posts = [];
-		editor = null;
+		clearSession();
 	}
 
 	/** @param {number|null|undefined} unixSeconds */
@@ -895,7 +1075,37 @@
 </svelte:head>
 
 <main class="dashboard">
-{#if !me}
+{#if !me && showDeletionStatus}
+	<section class="narrow" aria-labelledby="deletion-status-heading">
+		<a class="auth-brand" href="/">Statesu / Dashboard</a>
+		<h1 id="deletion-status-heading">Account deletion status</h1>
+		{#if deletionStatus}
+			<div role="status">
+				{#if deletionStatus.status === 'complete' && deletionStatus.external_cleanup_incomplete}
+					<p><strong>Deletion complete.</strong> Statesu removed your account, posts, settings, stored bucket credentials and server-hosted media. One or more connected R2 buckets could not be reached, so delete any remaining uploaded images directly in your R2 dashboard if you no longer want them.</p>
+					{#if deletionStatus.completed_at}<p>Completed at {formatTimestamp(deletionStatus.completed_at)} UTC.</p>{/if}
+				{:else if deletionStatus.status === 'complete'}
+					<p><strong>Deletion complete.</strong> Statesu removed the account, stored credentials and live data requested for cleanup.</p>
+					{#if deletionStatus.completed_at}<p>Completed at {formatTimestamp(deletionStatus.completed_at)} UTC.</p>{/if}
+				{:else if deletionStatus.status === 'needs_attention'}
+					<p><strong>Deletion delayed.</strong> A storage issue is delaying cleanup. If you connected a bucket, keep its credentials active until cleanup finishes or contact the site operator if the delay persists.</p>
+				{:else}
+					<p><strong>Deletion requested.</strong> Your account is signed out and your blogs are no longer served by Statesu. Storage cleanup may still be pending.</p>
+				{/if}
+			</div>
+		{/if}
+		<p>Save your receipt to check again without signing in. It expires 30 days after deletion completes.</p>
+		<form class="stack" onsubmit={checkDeletionStatus}>
+			<label for="deletion-receipt">Deletion receipt</label>
+			<input id="deletion-receipt" bind:value={deletionReceipt} autocomplete="off" spellcheck="false" required disabled={deletionBusy} oninput={() => { deletionStatus = null; deletionError = ''; }} />
+			<div class="row">
+				<button type="submit" disabled={deletionBusy || !deletionReceipt.trim()}>Check status</button>
+				<button type="button" class="link" disabled={deletionBusy} onclick={closeDeletionStatus}>Back to sign in</button>
+			</div>
+			{#if deletionError}<p class="error" role="alert">{deletionError}</p>{/if}
+		</form>
+	</section>
+{:else if !me}
 	<section class="narrow">
 		<a class="auth-brand" href="/">Statesu / Dashboard</a>
 		<h1>{authMode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
@@ -931,6 +1141,7 @@
 				<p class="error" role="alert">{authError}</p>
 			{/if}
 		</form>
+		<button type="button" class="link" onclick={() => (showDeletionStatus = true)} disabled={authBusy}>Check account deletion status</button>
 	</section>
 {:else}
 	<div class="shell">
@@ -979,15 +1190,15 @@
 			{/if}
 			<div class="menu-footer">
 				<a href="/docs/api">API documentation ↗</a>
-				<button type="button" class="link signout" onclick={signOut}>Sign out</button>
+				<button type="button" class="link signout" onclick={signOut} disabled={deletionBusy}>Sign out</button>
 			</div>
 		</aside>
 
 		<section class="content" aria-label="Dashboard content">
 			<header class="content-header">
 				<div>
-					<h1>{VIEWS.find((item) => item.id === view)?.label}</h1>
-					<p class="page-description">{view === 'blogs' ? 'Manage your blogs and choose one to work on.' : view === 'posts' ? 'Write, edit, and publish your posts.' : view === 'settings' ? 'Configure your blog, website, and embedded posts.' : 'Manage access for CLI tools and scripts.'}</p>
+					<h1>{activeView?.label}</h1>
+					<p class="page-description">{activeView?.description}</p>
 				</div>
 			</header>
 			{#if view === 'blogs'}
@@ -1278,6 +1489,100 @@
 					<EmbedAppearance blog={selectedBlog} save={saveAppearance} />
 				</section>
 				{/if}
+			{:else if view === 'data'}
+				<div class="view data-view">
+					<section class="panel" aria-labelledby="export-posts-heading">
+						<h2 id="export-posts-heading">Export posts</h2>
+						<p>Download a ZIP with one Markdown file per draft or published post, grouped by blog. Deleted posts, image files and blog settings aren’t included. Existing image links stay in the Markdown.</p>
+						<div><button type="button" onclick={() => downloadExport('posts')} disabled={exporting !== null}>{exporting === 'posts' ? 'Preparing download…' : 'Download Markdown ZIP'}</button></div>
+						{#if postsExportError}<p class="error" role="alert">{postsExportError}</p>{/if}
+					</section>
+					<section class="panel" id="export-account" aria-labelledby="export-account-heading">
+						<h2 id="export-account-heading">Export account data</h2>
+						<p>Download your email address, retained session and API token records, blog settings, posts (including retained deleted posts), and media inventory. This does not include image files, credentials, backups, or provider logs.</p>
+						<p>This ZIP contains personal data. Keep it somewhere private.</p>
+						<form class="stack" onsubmit={(event) => { event.preventDefault(); downloadExport('account'); }}>
+							<label for="export-password">Password for account export</label>
+							<input id="export-password" type="password" autocomplete="current-password" bind:value={exportPassword} required disabled={exporting !== null} />
+							<div><button type="submit" disabled={exporting !== null || !exportPassword}>{exporting === 'account' ? 'Preparing download…' : 'Download account ZIP'}</button></div>
+							{#if accountExportError}<p class="error" role="alert">{accountExportError}</p>{/if}
+						</form>
+					</section>
+					<section class="panel" aria-labelledby="import-posts-heading">
+						<h2 id="import-posts-heading">Import Markdown</h2>
+						{#if !blogs.length}
+							<p>Create a blog in <button type="button" class="link" onclick={() => openView('blogs')}>Blogs</button> before importing posts.</p>
+						{:else}
+							<p>Choose up to {MAX_IMPORT_FILES} UTF-8 Markdown files and review their titles and slugs. Unzip exports before importing. Imports create new drafts without overwriting posts or restoring publication dates.</p>
+							<div class="stack">
+								<label for="import-blog">Import drafts into</label>
+								<select id="import-blog" value={importTarget} onchange={(event) => (importBlogId = event.currentTarget.value)} disabled={importBusy || importedCount > 0}>
+									{#each blogs as blog (blog.id)}<option value={blog.id}>{blog.name}</option>{/each}
+								</select>
+								<label for="markdown-files">Markdown files</label>
+								<input id="markdown-files" type="file" accept=".md,.markdown" multiple onchange={chooseMarkdown} disabled={readingMarkdown || importBusy} />
+							</div>
+							{#if readingMarkdown}<p role="status">Reading files…</p>{/if}
+							{#if importError}<p class="error" role="alert">{importError}</p>{/if}
+							{#if importRows.length}
+								<div class="table-scroll">
+									<table class="import-table" aria-label="Markdown import preview">
+										<thead><tr><th scope="col">File</th><th scope="col">Title</th><th scope="col">Slug</th><th scope="col">Status</th></tr></thead>
+										<tbody>
+											{#each importRows as row, index (row)}
+												<tr>
+													<td>{row.name}</td>
+													{#if row.draft}
+														<td><input aria-label={`Title for ${row.name}`} bind:value={row.draft.title} disabled={importBusy || row.imported} oninput={() => (row.error = '')} /></td>
+														<td><input aria-label={`Slug for ${row.name}`} bind:value={row.draft.slug} disabled={importBusy || row.imported} oninput={() => (row.error = '')} /></td>
+													{:else}
+														<td>—</td><td>—</td>
+													{/if}
+													<td>{row.imported ? 'Imported' : importProblems[index] || row.error || 'Ready'}</td>
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+								</div>
+								<div class="row">
+									<button type="button" onclick={importMarkdown} disabled={!importReady || !importTarget || importBusy}>{importBusy ? 'Importing…' : `Import drafts (${importReady})`}</button>
+									<button type="button" class="link" onclick={() => (importRows = [])} disabled={importBusy}>Clear files</button>
+								</div>
+								<p role="status">{importedCount} of {importRows.length} imported. Check the preview for any files that still need attention.</p>
+							{/if}
+						{/if}
+					</section>
+					<section class="panel" aria-labelledby="delete-account-heading">
+						<h2 id="delete-account-heading">Delete account</h2>
+						<p>This is permanent. <a href="#export-account">Export your account data</a> before continuing if you want to keep a copy.</p>
+						{#if confirmDeletion}
+							<ul>
+								<li>All sessions, API tokens and CLI grants are revoked immediately. Your blogs stop being served by Statesu.</li>
+								<li>Your account, blogs, posts (including drafts and deleted posts), settings and stored bucket credentials are removed from the live service.</li>
+								<li>Uploaded images and variants in Statesu storage are removed in the background, so image links pointing to deleted files (including in exported Markdown) will stop working.</li>
+								<li>For connected R2 buckets, choose below whether Statesu should also delete uploaded images from your buckets. If a bucket cannot be reached, account deletion still completes and you can remove those files directly in R2; unrelated bucket files are never touched.</li>
+								<li>This does not remove static pages on your site or third-party copies or caches. Backups may persist according to the operator’s retention policy.</li>
+							</ul>
+							<form class="stack" onsubmit={deleteAccount}>
+								<label class="check">
+									<input type="checkbox" bind:checked={deleteCustomBucketMedia} disabled={deletionBusy} />
+									Also delete uploaded images from my connected R2 buckets
+								</label>
+								<label for="deletion-password">Current password</label>
+								<input id="deletion-password" type="password" autocomplete="current-password" bind:value={deletionPassword} required disabled={deletionBusy} />
+								<label for="deletion-confirmation">Type DELETE to confirm</label>
+								<input id="deletion-confirmation" bind:value={deletionConfirmation} autocomplete="off" spellcheck="false" required disabled={deletionBusy} />
+								<div class="row">
+									<button type="submit" disabled={deletionBusy || !deletionPassword || deletionConfirmation !== 'DELETE'}>Permanently delete account</button>
+									<button type="button" class="link" onclick={resetDeletionForm} disabled={deletionBusy}>Cancel</button>
+								</div>
+								{#if deletionError}<p class="error" role="alert">{deletionError}</p>{/if}
+							</form>
+						{:else}
+							<div><button type="button" class="secondary" onclick={() => (confirmDeletion = true)}>Review account deletion</button></div>
+						{/if}
+					</section>
+				</div>
 			{:else}
 				<div class="view">
 					<p>Use tokens with <code>Authorization: Bearer …</code>. Keep them private; browser apps should use session sign-in instead.</p>
@@ -1359,6 +1664,7 @@
 	/* Sections are separated by whitespace, not containers. */
 	.dashboard .panel { display: grid; gap: 16px; padding: 0; margin-top: 48px; scroll-margin-top: 32px; min-width: 0; }
 	.view > .section-nav + .panel { margin-top: 16px; }
+	.dashboard .data-view > .panel:first-child { margin-top: 0; }
 	.panel > h2, .editor > h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.02em; }
 	.panel > p { margin: 0; font-size: 14px; }
 	.nav-count, .list-summary { font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -1436,11 +1742,14 @@
 	.stack > label:not(:first-child) { margin-top: 12px; }
 	label { font-size: 13px; font-weight: 600; }
 	.editor .stack { max-width: none; }
-	.stack input, .stack textarea, .editor input, .editor textarea, select {
+	.stack input, .stack textarea, .editor input, .editor textarea, .import-table input, select {
 		font: inherit; font-size: 14px; line-height: 1.5; padding: 12px 14px; border: 0; border-radius: 0; background: #000; color: #fff; width: 100%; min-width: 0; accent-color: #000;
 	}
 	input::placeholder, textarea::placeholder { color: #fff; opacity: .7; }
 	.stack .check input { width: 16px; height: 16px; padding: 0; flex: 0 0 16px; cursor: pointer; }
+	.stack input[type='file']::file-selector-button { background: #fff; color: #000; border: 0; padding: 4px 8px; margin-inline-end: 8px; font: inherit; }
+	.import-table td { overflow-wrap: anywhere; }
+	.import-table input { min-width: 120px; }
 	.stack textarea, .editor textarea { font-family: var(--mono); font-size: 13px; resize: vertical; }
 	.row { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin-block: 12px 6px; }
 	.row.wide { align-items: start; }

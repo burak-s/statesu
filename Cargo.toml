@@ -7,7 +7,7 @@ description = "Statesu backend: a small headless Markdown CMS over HTTP with Axu
 license = "MIT"
 
 [dependencies]
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time", "sync"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "time", "sync"] }
 aes-gcm = "0.10"
 argon2 = "0.5"
 axum = "0.8"
@@ -15,6 +15,7 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
 form_urlencoded = "1.2"
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 mime_guess = "2"
@@ -36,9 +37,11 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # EXIF parsing (orientation for phone-shot JPEGs); pure Rust. Library
 # name: `exif`.
 kamadak-exif = "0.6"
+# Private ZIP spools are automatically removed with their file handle.
+tempfile = "3"
+zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
-tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]

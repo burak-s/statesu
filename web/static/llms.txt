@@ -9,7 +9,7 @@ The embed renders posts in the browser. For HTML with post content and metadata 
 - [Web integration guide](https://statesu.com/docs/integration): Add the embed, configure allowed origins, or serve HTML on your own domain.
 - [Static export walkthrough](https://statesu.com/docs/integration#static-export): Publish Markdown posts as HTML files alongside an existing site.
 - [CLI guide](https://statesu.com/docs/cli): Install `stscli`, connect an account, and publish Markdown from the terminal.
-- [API reference](https://statesu.com/docs/api): Manage blogs and posts, or read published content as JSON.
+- [API reference](https://statesu.com/docs/api): Manage blogs and posts, export Markdown or personal account data, delete accounts, or read published content as JSON.
 
 ## Examples and source
 

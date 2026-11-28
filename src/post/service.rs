@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use uuid::Uuid;
-
 use crate::blog::repo::BlogRepository;
 use crate::clock::Clock;
 use crate::error::Error;
@@ -9,6 +7,7 @@ use crate::ids::parse_uuid_v7;
 use crate::pagination::{parse_page_number, parse_page_size};
 use crate::post::repo::{NewPost, PostRepository};
 use crate::post::{PostRow, STATUS_DRAFT, STATUS_PUBLISHED};
+use uuid::Uuid;
 
 /// Upper byte lengths after trimming. Content bounds keep single imports and
 /// updates from exhausting storage.
@@ -393,13 +392,10 @@ fn valid_slug_field(slug: &str) -> Result<String, Error> {
 /// whitespace stays meaningful; only the size is bounded.
 fn valid_content(content: &str) -> Result<String, Error> {
     if content.len() > MAX_CONTENT_BYTES {
-        return Err(Error::InvalidInput);
+        return Err(Error::PayloadTooLarge);
     }
     let content = content.trim_start_matches('\u{FEFF}');
     let net = content.replace("\r\n", "\n").replace('\r', "\n");
-    if net.len() > MAX_CONTENT_BYTES {
-        return Err(Error::InvalidInput);
-    }
     if net.chars().any(|ch| {
         !(0x0A == ch as u32
             || 0x09 == ch as u32

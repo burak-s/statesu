@@ -18,6 +18,8 @@ pub const MAX_CONCURRENCY_ENV: &str = "STATESU_MAX_CONCURRENCY";
 pub const ARGON2_CONCURRENCY_ENV: &str = "STATESU_ARGON2_CONCURRENCY";
 pub const MAX_POSTS_PER_USER_ENV: &str = "STATESU_MAX_POSTS_PER_USER";
 pub const MAX_TOTAL_CONTENT_BYTES_ENV: &str = "STATESU_MAX_TOTAL_CONTENT_BYTES";
+pub const MAX_CONCURRENT_EXPORTS_ENV: &str = "STATESU_MAX_CONCURRENT_EXPORTS";
+pub const MAX_EXPORT_BYTES_ENV: &str = "STATESU_MAX_EXPORT_BYTES";
 pub const MEDIA_KEY_ENV: &str = "STATESU_MEDIA_KEY";
 pub const R2_ACCOUNT_ID_ENV: &str = "STATESU_R2_ACCOUNT_ID";
 pub const R2_BUCKET_ENV: &str = "STATESU_R2_BUCKET";
@@ -41,6 +43,8 @@ const DEFAULT_ARGON2_CONCURRENCY: usize = 2;
 /// hard ceilings, not watermarks. Abuse grows linearly with user count.
 const DEFAULT_MAX_POSTS_PER_USER: usize = 500;
 const DEFAULT_MAX_TOTAL_CONTENT_BYTES: usize = 32 * 1024 * 1024;
+const DEFAULT_MAX_CONCURRENT_EXPORTS: usize = 2;
+const DEFAULT_MAX_EXPORT_BYTES: usize = 128 * 1024 * 1024;
 const DEFAULT_MAX_MEDIA_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_MEDIA_BYTES: usize = 256 * 1024 * 1024;
 const DEFAULT_MAX_MEDIA_PER_USER: usize = 1000;
@@ -71,6 +75,10 @@ pub struct Config {
     pub max_posts_per_user: usize,
     /// Hard cap on stored Markdown bytes per user across all of their blogs.
     pub max_total_content_bytes: usize,
+    /// Active ZIP builds and downloads per process, shared by both export types.
+    pub max_concurrent_exports: usize,
+    /// Uncompressed contents per export, including its metadata.
+    pub max_export_bytes: usize,
     pub log_json: bool,
     /// Cloudflare Turnstile secret key; `None` disables the human check.
     pub turnstile_secret: Option<String>,
@@ -291,6 +299,14 @@ impl Config {
             .map(|v| parse_usize(&v, MAX_TOTAL_CONTENT_BYTES_ENV))
             .transpose()?
             .unwrap_or(DEFAULT_MAX_TOTAL_CONTENT_BYTES);
+        let max_concurrent_exports = env_no_empty(MAX_CONCURRENT_EXPORTS_ENV)?
+            .map(|v| parse_usize(&v, MAX_CONCURRENT_EXPORTS_ENV))
+            .transpose()?
+            .unwrap_or(DEFAULT_MAX_CONCURRENT_EXPORTS);
+        let max_export_bytes = env_no_empty(MAX_EXPORT_BYTES_ENV)?
+            .map(|v| parse_usize(&v, MAX_EXPORT_BYTES_ENV))
+            .transpose()?
+            .unwrap_or(DEFAULT_MAX_EXPORT_BYTES);
         let turnstile_secret = env_no_empty(TURNSTILE_SECRET_KEY_ENV)?;
         let media_key = decode_exact_32(&env_required(MEDIA_KEY_ENV)?, MEDIA_KEY_ENV)?;
         let r2_default = r2_default_from_env()?;
@@ -335,6 +351,8 @@ impl Config {
             argon2_concurrency,
             max_posts_per_user,
             max_total_content_bytes,
+            max_concurrent_exports,
+            max_export_bytes,
             log_json,
             turnstile_secret,
             media_key,

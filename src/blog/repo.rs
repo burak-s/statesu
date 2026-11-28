@@ -48,7 +48,8 @@ impl BlogRepository {
     pub async fn find_by_slug(&self, slug: &str) -> Result<Option<BlogRow>, Error> {
         sqlx::query_as::<_, RawBlogRow>(
             "SELECT id, owner_id, name, slug, domain, embed_appearance, created_at, updated_at \
-             FROM blogs WHERE slug = ?",
+             FROM blogs WHERE slug = ? \
+             AND NOT EXISTS (SELECT 1 FROM account_deletions d WHERE d.owner_id = blogs.owner_id)",
         )
         .bind(slug)
         .fetch_optional(&self.pool)
@@ -104,7 +105,9 @@ impl BlogRepository {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT o.origin \
              FROM blog_origins o JOIN blogs b ON b.id = o.blog_id \
-             WHERE b.slug = ? ORDER BY o.origin",
+             WHERE b.slug = ? \
+             AND NOT EXISTS (SELECT 1 FROM account_deletions d WHERE d.owner_id = b.owner_id) \
+             ORDER BY o.origin",
         )
         .bind(slug)
         .fetch_all(&self.pool)

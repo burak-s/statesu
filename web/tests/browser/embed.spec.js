@@ -209,6 +209,89 @@ test('dashboard keeps a single title, sharp unframed sections and a usable layou
 	expect(errors).toEqual([]);
 });
 
+test('dashboard imports Markdown as drafts without overwriting and downloads a ZIP', async ({ page, request, account }) => {
+	await createPost(request, account, 'taken');
+	await signIn(page, account);
+	await page.getByRole('button', { name: 'Data', exact: true }).click();
+	await expect(page.getByLabel('Import drafts into')).toHaveValue(account.blog.id);
+	await page.getByLabel('Markdown files').setInputFiles([
+		{ name: 'taken.md', mimeType: 'text/markdown', buffer: Buffer.from('# Replacement') },
+		{ name: 'export.md', mimeType: 'text/markdown', buffer: Buffer.from('---\ntitle: An exported post\nslug: imported\nstatus: published\n---\n# Imported body') }
+	]);
+	await expect(page.getByLabel('Title for export.md')).toHaveValue('An exported post');
+	await page.getByRole('button', { name: 'Import drafts (2)', exact: true }).click();
+	await expect(page.getByText('slug already in use', { exact: true })).toBeVisible();
+	await expect(page.getByRole('status')).toContainText('1 of 2 imported');
+
+	await page.getByLabel('Slug for taken.md').fill('new-slug');
+	await page.getByRole('button', { name: 'Import drafts (1)', exact: true }).click();
+	await expect(page.getByRole('status')).toContainText('2 of 2 imported');
+
+	const { items } = await json(await request.get(`${API}/blogs/${account.blog.id}/posts`, { headers: account.headers }));
+	expect(items).toEqual(expect.arrayContaining([
+		expect.objectContaining({ slug: 'taken', title: 'Post taken' }),
+		expect.objectContaining({ slug: 'new-slug', status: 'draft', content_markdown: '# Replacement' }),
+		expect.objectContaining({ slug: 'imported', status: 'draft', content_markdown: '# Imported body' })
+	]));
+
+	const [download] = await Promise.all([
+		page.waitForEvent('download'),
+		page.getByRole('button', { name: 'Download Markdown ZIP' }).click()
+	]);
+	expect(download.suggestedFilename()).toBe('statesu-posts.zip');
+	const bytes = await readFile(await download.path());
+	expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 3, 4]));
+});
+
+test('account export asks for the current password and downloads a separate ZIP', async ({ page, account }) => {
+	await signIn(page, account);
+	await page.getByRole('button', { name: 'Data', exact: true }).click();
+	const password = page.getByLabel('Password for account export');
+	const downloadButton = page.getByRole('button', { name: 'Download account ZIP' });
+	await expect(downloadButton).toBeDisabled();
+	await password.fill('wrong password');
+	await downloadButton.click();
+	await expect(page.getByRole('alert')).toHaveText('The current password is incorrect.');
+	await expect(password).toHaveValue('');
+	await password.fill(PASSWORD);
+	const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()]);
+	expect(download.suggestedFilename()).toBe('statesu-account.zip');
+	const bytes = await readFile(await download.path());
+	expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 3, 4]));
+	expect(bytes.includes(Buffer.from('account.json'))).toBe(true);
+	await expect(password).toHaveValue('');
+});
+
+test('dashboard requires explicit account deletion confirmation and shows a receipt after sign-out', async ({ page, request, account }) => {
+	await createPost(request, account, 'disappears', { status: 'published' });
+	await signIn(page, account);
+	await page.getByRole('button', { name: 'Data', exact: true }).click();
+	await page.getByRole('button', { name: 'Review account deletion' }).click();
+	await expect(page.getByLabel('Also delete uploaded images from my connected R2 buckets')).toBeChecked();
+	const destroy = page.getByRole('button', { name: 'Permanently delete account' });
+	await expect(destroy).toBeDisabled();
+	await page.getByLabel('Current password', { exact: true }).fill('wrong password');
+	await page.getByLabel('Type DELETE to confirm').fill('DELETE');
+	await destroy.click();
+	await expect(page.getByRole('alert')).toHaveText('The current password is incorrect.');
+	await expect(page.getByRole('navigation', { name: 'Account', exact: true })).toBeVisible();
+
+	await page.getByLabel('Current password', { exact: true }).fill(PASSWORD);
+	await destroy.click();
+	await expect(page.getByRole('heading', { name: 'Account deletion status' })).toBeVisible();
+	await expect(page.getByRole('status')).toContainText('Deletion requested.');
+	const receipt = await page.getByLabel('Deletion receipt').inputValue();
+	expect(receipt).toMatch(/^su_del_[0-9a-f]{64}$/);
+	expect((await request.get(`${API}/public/blogs/${account.blog.slug}/posts/disappears`)).status()).toBe(404);
+	expect((await request.get(`${API}/blogs`, { headers: account.headers })).status()).toBe(401);
+
+	await page.reload();
+	await page.getByRole('button', { name: 'Check account deletion status' }).click();
+	await page.getByLabel('Deletion receipt').fill(receipt);
+	await page.getByRole('button', { name: 'Check status', exact: true }).click();
+	await expect(page.getByRole('status')).toContainText('Deletion requested.');
+});
+
 test('dashboard makes token revocation confirmation explicit and revokes access immediately', async ({ page, request, account }) => {
 	await signIn(page, account);
 	await page.getByRole('button', { name: 'API tokens', exact: true }).click();
