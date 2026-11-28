@@ -24,6 +24,10 @@
 		['/public/blogs/{blogSlug}/posts', 'Published posts, newest first.'],
 		['/public/blogs/{blogSlug}/posts/{postSlug}', 'One published post with Markdown.']
 	];
+	const accountEndpoints = [
+		['POST', '/auth/account/delete', 'Re-authenticate with your password and queue permanent account deletion. Session + CSRF only.'],
+		['POST', '/auth/account/deletion-status', 'Check deletion progress with your one-time receipt without signing in.']
+	];
 	const setup = `API=https://statesu.com
 read -r -s -p 'API token: ' TOKEN && echo`;
 	const create = `curl --fail-with-body -sS "$API/blogs" \\
@@ -114,6 +118,24 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \
 	</div>
 	<Terminal code={'curl --fail-with-body -sS \\\n  https://statesu.com/public/blogs/writing-desk/posts/hello-world'} />
 	<p>Browser reads require an allowed origin; server-side requests do not. Treat returned Markdown as untrusted and sanitize it when rendering. When a post references uploaded media, the response gains a <code>media</code> array with the canonical source URL, source dimensions and responsive variants — extra data, the Markdown itself is unchanged. The blog profile response likewise gains <code>embed_appearance</code> while one is saved; it is the same document the v2 embed applies.</p>
+</section>
+
+<section>
+	<h2>Account deletion</h2>
+	<p>Account deletion lives in the dashboard's <strong>Data</strong> view and uses <code>/auth</code> routes (personal access tokens are rejected).</p>
+	<div class="table-scroll">
+		<table>
+			<thead><tr><th>Method / endpoint</th><th>Purpose</th></tr></thead>
+			<tbody>
+				{#each accountEndpoints as [method, path, purpose]}
+					<tr><td><code>{method} {path}</code></td><td>{purpose}</td></tr>
+				{/each}
+			</tbody>
+		</table>
+	</div>
+	<p><code>POST /auth/account/delete</code> requires your current password and accepts an optional boolean <code>delete_custom_bucket_media</code> (default <code>true</code>). It immediately revokes every session, API token and CLI grant, stops serving your blogs on <code>/public/</code>, clears session cookies and returns <code>202 Accepted</code> with a one-time deletion receipt (<code>su_del_…</code>).</p>
+	<p>After a short drain window for in-flight requests, background maintenance removes uploaded media and then deletes the account, blogs, posts (including drafts and soft-deleted rows), settings and stored bucket credentials from live systems. Server-hosted media is always deleted; image links pointing to deleted files (including in exported Markdown) will stop working. For connected custom R2 buckets, pass <code>"delete_custom_bucket_media": false</code> to leave your own bucket files untouched, or keep the default to have Statesu remove them. If a connected bucket cannot be reached or its token was revoked, Statesu stops retrying after a bounded window, finishes deleting your account and stored credentials, and sets <code>external_cleanup_incomplete: true</code> on the receipt status so you can clean up any leftover files in R2 directly.</p>
+	<p>Check progress without signing in via <code>POST /auth/account/deletion-status</code> with <code>{'{"receipt":"su_del_…"}'}</code>. Responses report <code>pending</code>, <code>needs_attention</code> or <code>complete</code> (with optional <code>external_cleanup_incomplete: true</code>). Only the hashed receipt and timestamps are kept, and the receipt expires 30 days after deletion completes.</p>
 </section>
 
 <section>

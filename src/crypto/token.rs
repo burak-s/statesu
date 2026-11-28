@@ -18,6 +18,8 @@ pub const CSRF_PREFIX: &str = "sc_";
 pub const VERIFICATION_PREFIX: &str = "sv_";
 /// Personal access token handed to API/CLI clients exactly once.
 pub const PAT_PREFIX: &str = "su_pat_";
+/// Read-only receipt for account deletion progress.
+pub const DELETION_RECEIPT_PREFIX: &str = "su_del_";
 
 /// Generates `su_pat_…`-style opaque token secrets.
 pub fn generate(prefix: &str) -> Result<String, Error> {

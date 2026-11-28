@@ -123,6 +123,11 @@ impl TurnstileVerifier for TestTurnstile {
 /// when it did it.
 pub type StorageEvents = Arc<std::sync::Mutex<Vec<String>>>;
 
+type PutPause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 /// Recording storage factory: no network, one shared in-memory bucket.
 #[derive(Clone, Default)]
 pub struct TestStorage {
@@ -133,6 +138,7 @@ pub struct TestStorage {
     /// write rejects, every later one too. Failure injection for the
     /// durability paths.
     pub put_failures_remaining: Arc<std::sync::atomic::AtomicI64>,
+    put_pause: Arc<std::sync::Mutex<Option<PutPause>>>,
     /// When set, the first `incoming` puts succeed and every later one
     /// fails: a real half-write (some objects landed, the upload died).
     pub put_fails_after: Arc<std::sync::atomic::AtomicI64>,
@@ -140,6 +146,8 @@ pub struct TestStorage {
     put_successes: Arc<std::sync::atomic::AtomicI64>,
     /// When set, deletes fail the same way.
     pub delete_failures_remaining: Arc<std::sync::atomic::AtomicI64>,
+    /// Access keys whose deletes fail with `Error::ConnectionInvalid` (401/403).
+    revoked_access_keys: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub events: StorageEvents,
     /// `account_id/bucket/access_key_id` per store_for call, in order.
     credentials: Arc<std::sync::Mutex<Vec<String>>>,
@@ -157,6 +165,20 @@ impl TestStorage {
 
     pub fn events(&self) -> Vec<String> {
         self.events.lock().unwrap().clone()
+    }
+
+    /// Stops the next successful PUT after the object lands, before the
+    /// request can finalize its media row. Returns (landed, resume).
+    pub fn pause_next_put(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (landed, wait_landed) = tokio::sync::oneshot::channel();
+        let (resume, wait_resume) = tokio::sync::oneshot::channel();
+        *self.put_pause.lock().unwrap() = Some((landed, wait_resume));
+        (wait_landed, resume)
     }
 
     /// Makes the next `incoming` puts fail.
@@ -179,17 +201,27 @@ impl TestStorage {
         self.delete_failures_remaining
             .store(incoming, std::sync::atomic::Ordering::SeqCst);
     }
+
+    /// Simulates revoking an R2 API token so deletes using it return 401/403.
+    pub fn revoke_access_key(&self, access_key_id: &str) {
+        self.revoked_access_keys
+            .lock()
+            .unwrap()
+            .insert(access_key_id.to_owned());
+    }
 }
 
 /// Store view into the shared in-memory bucket, driven through the seam.
-/// Store view into the shared in-memory bucket, driven through the seam.
 struct RecordingStore {
+    access_key_id: String,
     objects: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>,
     events: StorageEvents,
     put_failures_remaining: Arc<std::sync::atomic::AtomicI64>,
+    put_pause: Arc<std::sync::Mutex<Option<PutPause>>>,
     put_fails_after: Arc<std::sync::atomic::AtomicI64>,
     put_successes: Arc<std::sync::atomic::AtomicI64>,
     delete_failures_remaining: Arc<std::sync::atomic::AtomicI64>,
+    revoked_access_keys: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl RecordingStore {
@@ -243,11 +275,26 @@ impl statesu::storage::ObjectStore for RecordingStore {
             .lock()
             .unwrap()
             .insert(key.to_owned(), body.to_vec());
-        Box::pin(async { Ok(()) })
+        let pause = self.put_pause.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some((landed, resume)) = pause {
+                let _ = landed.send(());
+                let _ = resume.await;
+            }
+            Ok(())
+        })
     }
 
     fn delete<'a>(&'a self, key: &'a str) -> statesu::storage::StoreFuture<'a> {
         self.events.lock().unwrap().push(format!("delete:{key}"));
+        if self
+            .revoked_access_keys
+            .lock()
+            .unwrap()
+            .contains(&self.access_key_id)
+        {
+            return Box::pin(async { Err(statesu::error::Error::ConnectionInvalid) });
+        }
         if self.take(&self.delete_failures_remaining) {
             return Box::pin(async {
                 Err(statesu::error::Error::Internal(
@@ -301,12 +348,15 @@ impl statesu::storage::StorageFactory for TestStorage {
             connection.account_id, connection.bucket, connection.access_key_id
         ));
         Ok(Arc::new(RecordingStore {
+            access_key_id: connection.access_key_id.clone(),
             objects: self.objects.clone(),
             events: self.events.clone(),
             put_failures_remaining: self.put_failures_remaining.clone(),
+            put_pause: self.put_pause.clone(),
             put_fails_after: self.put_fails_after.clone(),
             put_successes: self.put_successes.clone(),
             delete_failures_remaining: self.delete_failures_remaining.clone(),
+            revoked_access_keys: self.revoked_access_keys.clone(),
         }))
     }
 }
@@ -649,6 +699,45 @@ pub fn session_authorized(
         );
     }
     request
+}
+
+pub async fn request_account_deletion(app: &TestApp, cookie: &str, csrf: &str) -> TestResponse {
+    app.send(session_authorized(
+        json_request(
+            Method::POST,
+            "/auth/account/delete",
+            json!({ "password": PASSWORD }),
+        ),
+        cookie,
+        csrf,
+    ))
+    .await
+}
+
+pub async fn request_account_deletion_keeping_custom_media(
+    app: &TestApp,
+    cookie: &str,
+    csrf: &str,
+) -> TestResponse {
+    app.send(session_authorized(
+        json_request(
+            Method::POST,
+            "/auth/account/delete",
+            json!({ "password": PASSWORD, "delete_custom_bucket_media": false }),
+        ),
+        cookie,
+        csrf,
+    ))
+    .await
+}
+
+pub async fn deletion_status(app: &TestApp, receipt: &str) -> TestResponse {
+    app.send(json_request(
+        Method::POST,
+        "/auth/account/deletion-status",
+        json!({ "receipt": receipt }),
+    ))
+    .await
 }
 
 pub async fn create_blog(app: &TestApp, token: &str, name: &str, slug: &str) -> TestResponse {

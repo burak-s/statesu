@@ -43,7 +43,8 @@ impl MediaRepository {
              SELECT ?, ?, ?, ?, ?, 'uploading', ?, NULL, NULL, 0, ?, ?, ? \
              WHERE (SELECT COUNT(*) FROM media WHERE owner_id = ?) < ? \
              AND (? OR (SELECT COALESCE(SUM(stored_bytes + reserved_bytes), 0) FROM media \
-                          WHERE owner_id = ? AND connection_id IS NULL) + ? <= ?)",
+                          WHERE owner_id = ? AND connection_id IS NULL) + ? <= ?) \
+             AND NOT EXISTS (SELECT 1 FROM account_deletions WHERE owner_id = ?)",
         )
         .bind(insert.id.to_string())
         .bind(insert.blog_id.to_string())
@@ -60,6 +61,7 @@ impl MediaRepository {
         .bind(insert.owner_id.to_string())
         .bind(insert.reserved_bytes)
         .bind(max_total_bytes)
+        .bind(insert.owner_id.to_string())
         .execute(&self.pool)
         .await
         .map_err(|_err| internal("media reserve"))?;
@@ -88,7 +90,8 @@ impl MediaRepository {
              storage_location = ? \
              WHERE id = ? AND owner_id = ? AND status = 'uploading' \
              AND (? OR (SELECT COALESCE(SUM(stored_bytes + reserved_bytes), 0) FROM media \
-                          WHERE owner_id = ? AND connection_id IS NULL) - reserved_bytes + ? <= ?)",
+                          WHERE owner_id = ? AND connection_id IS NULL) - reserved_bytes + ? <= ?) \
+             AND NOT EXISTS (SELECT 1 FROM account_deletions WHERE owner_id = media.owner_id)",
         )
         .bind(finalize.mime)
         .bind(i64::from(finalize.width))
@@ -365,10 +368,29 @@ impl MediaRepository {
 
     /// Registers one durable cleanup job for the object paths in payload.
     pub async fn insert_job(&self, insert: &MediaJobInsert) -> Result<(), Error> {
+        if !self.write_job(insert, false).await? {
+            return Err(internal("media job insert affected no row"));
+        }
+        Ok(())
+    }
+
+    /// A stale account-cleanup snapshot must not replace a row's pre-existing
+    /// upload or delete job, or re-enqueue a row already removed by a worker.
+    pub(super) async fn insert_account_cleanup(
+        &self,
+        insert: &MediaJobInsert,
+    ) -> Result<(), Error> {
+        self.write_job(insert, true).await?;
+        Ok(())
+    }
+
+    async fn write_job(&self, insert: &MediaJobInsert, only_if_idle: bool) -> Result<bool, Error> {
         let result = sqlx::query(
             "INSERT INTO media_jobs (id, owner_id, media_id, blog_id, kind, payload, \
              attempts, next_run_at, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8 \
+             WHERE NOT ?9 OR (EXISTS (SELECT 1 FROM media WHERE owner_id = ?2 AND id = ?3) \
+                 AND NOT EXISTS (SELECT 1 FROM media_jobs WHERE owner_id = ?2 AND media_id = ?3))",
         )
         .bind(insert.id.to_string())
         .bind(insert.owner_id.to_string())
@@ -378,21 +400,22 @@ impl MediaRepository {
         .bind(&insert.payload)
         .bind(insert.next_run_at)
         .bind(insert.created_at)
+        .bind(only_if_idle)
         .execute(&self.pool)
         .await
         .map_err(|_err| internal("media job insert"))?;
-        if result.rows_affected() != 1 {
-            return Err(internal("media job insert affected no row"));
-        }
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
-    /// Jobs due for one retry window, oldest attempt first.
+    /// Jobs due for one retry window, freshest attempts first so stuck retries
+    /// never starve newly queued cleanup work.
     pub async fn due_jobs(&self, now: i64, max_attempts: i64) -> Result<Vec<MediaJobRow>, Error> {
         let rows = sqlx::query_as::<_, RawJobRow>(
             "SELECT id, owner_id, media_id, blog_id, kind, payload, attempts, next_run_at, \
              last_error, created_at FROM media_jobs \
-             WHERE next_run_at <= ? AND attempts < ? ORDER BY next_run_at, id LIMIT 100",
+             WHERE next_run_at <= ?1 AND (attempts < ?2 OR (attempts = ?2 AND EXISTS (\
+                 SELECT 1 FROM account_deletions WHERE owner_id = media_jobs.owner_id\
+             ))) ORDER BY attempts ASC, next_run_at ASC, id ASC LIMIT 100",
         )
         .bind(now)
         .bind(max_attempts)
@@ -400,6 +423,55 @@ impl MediaRepository {
         .await
         .map_err(|_| internal("media jobs due"))?;
         rows.into_iter().map(RawJobRow::into_row).collect()
+    }
+
+    pub(super) async fn is_account_deleting(&self, owner_id: &uuid::Uuid) -> Result<bool, Error> {
+        let deleting: i64 = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM account_deletions WHERE owner_id = ?)",
+        )
+        .bind(owner_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| internal("account deletion check"))?;
+        Ok(deleting != 0)
+    }
+
+    /// Abandons an unreachable custom-bucket cleanup job for a deleting account
+    /// so user PII, posts, and stored credentials are never held hostage by
+    /// revoked external R2 keys.
+    pub(super) async fn abandon_external_cleanup(
+        &self,
+        owner_id: &uuid::Uuid,
+        media_id: Option<&uuid::Uuid>,
+        job_id: &uuid::Uuid,
+    ) -> Result<(), Error> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| internal("external cleanup abandon begin"))?;
+        sqlx::query(
+            "UPDATE account_deletions SET external_cleanup_incomplete = 1 WHERE owner_id = ?",
+        )
+        .bind(owner_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| internal("external cleanup flag"))?;
+        if let Some(media_id) = media_id {
+            sqlx::query("DELETE FROM media WHERE id = ?")
+                .bind(media_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| internal("external cleanup media row"))?;
+        }
+        sqlx::query("DELETE FROM media_jobs WHERE id = ?")
+            .bind(job_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| internal("external cleanup job row"))?;
+        tx.commit()
+            .await
+            .map_err(|_| internal("external cleanup abandon commit"))
     }
 
     pub async fn delete_job(&self, id: &uuid::Uuid) -> Result<(), Error> {
@@ -483,7 +555,43 @@ impl MediaRepository {
             .map_err(|_| internal("media status"))
     }
 
-    /// Cleanup inputs for one media row: theJobs variant rows (their
+    /// Removes idle custom-bucket media rows without deleting remote objects
+    /// when a deleting account explicitly chose to keep its own bucket files.
+    pub(super) async fn drop_opted_out_custom_media(&self, cutoff: i64) -> Result<(), Error> {
+        sqlx::query(
+            "DELETE FROM media WHERE owner_id IN (\
+                SELECT owner_id FROM account_deletions \
+                WHERE requested_at <= ? AND delete_custom_bucket_media = 0\
+             ) AND connection_id IS NOT NULL \
+               AND NOT EXISTS (SELECT 1 FROM media_jobs j WHERE j.owner_id = media.owner_id AND j.media_id = media.id)",
+        )
+        .bind(cutoff)
+        .execute(&self.pool)
+        .await
+        .map_err(|_| internal("account custom media opt-out drop"))?;
+        Ok(())
+    }
+
+    pub(super) async fn account_cleanup_rows(&self, cutoff: i64) -> Result<Vec<MediaRow>, Error> {
+        let query = format!(
+            "SELECT {MEDIA_COLUMNS} FROM media WHERE owner_id IN (\
+                SELECT owner_id FROM account_deletions \
+                WHERE requested_at <= ? \
+                  AND (delete_custom_bucket_media = 1 OR media.connection_id IS NULL)\
+             ) AND NOT EXISTS (SELECT 1 FROM media_jobs j WHERE j.owner_id = media.owner_id AND j.media_id = media.id) \
+             ORDER BY id LIMIT 100",
+        );
+        sqlx::query_as::<_, RawMediaRow>(sqlx::AssertSqlSafe(query.as_str()))
+            .bind(cutoff)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| internal("account media cleanup scan"))?
+            .into_iter()
+            .map(RawMediaRow::into_row)
+            .collect()
+    }
+
+    /// Cleanup inputs for one media row: the variant rows (their
     /// object keys are absolute) and the row's own connection reference.
     /// Blog deletion's caller takes the snapshot before the cascade.
     pub async fn blog_media_cleanup(

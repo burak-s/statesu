@@ -3,7 +3,7 @@
 A blog for your website, without rebuilding your website. Write in Markdown, publish from your terminal or the dashboard, and show posts on your existing site with an embed script or the public API.
 
 - **Hosted** at [statesu.com](https://statesu.com) — open the dashboard and start writing.
-- **Self-hosted** — one Rust binary and a SQLite file: email-verified accounts, sessions and personal access tokens, media images on R2 (the server's bucket or your own), per-blog CORS for public delivery. The dashboard and docs are embedded into the binary at compile time.
+- **Self-hosted** — one Rust binary and a SQLite file: email-verified accounts, sessions and personal access tokens, media images on R2 (the server's bucket or your own), self-serve account deletion with durable media cleanup, and per-blog CORS for public delivery. The dashboard and docs are embedded into the binary at compile time.
 
 The server is the source of truth: no Git, no local post storage. Management routes (session or token) and public delivery (`/public/...`, per-blog CORS) are cleanly separated.
 
@@ -65,8 +65,8 @@ Copy `.env.example` to `.env`. Environment variables always win over the file; t
 
 | Variable | Default | Description |
 |---|---|---|
-| `STATESU_RATE_LIMIT_RPM` | `120` | Requests/min per client IP, except auth routes. |
-| `STATESU_AUTH_RATE_LIMIT_RPM` | `10` | Requests/min per client IP for register/login/verify/resend. |
+| `STATESU_RATE_LIMIT_RPM` | `120` | Requests/min per client IP, except sensitive auth routes. |
+| `STATESU_AUTH_RATE_LIMIT_RPM` | `10` | Requests/min per client IP for register, login, verify, resend, CLI auth, account deletion and deletion status. |
 | `STATESU_MAX_CONCURRENCY` | `128` | Concurrent requests; overflow gets a controlled `503`. |
 | `STATESU_ARGON2_CONCURRENCY` | `2` | Parallel Argon2 hashing workers; scale to CPU cores. |
 | `STATESU_MAX_POSTS_PER_USER` | `500` | Posts per user, including drafts and soft-deleted rows. |
@@ -75,7 +75,7 @@ Copy `.env.example` to `.env`. Environment variables always win over the file; t
 | `STATESU_MAX_TOTAL_MEDIA_BYTES` | `256 MiB` | Stored media bytes per user, including variants. |
 | `STATESU_MAX_MEDIA_PER_USER` | `1000` | Media records per user. |
 
-Registration and media uploads have additional rolling-window abuse limits per IP and per user; exhaustion returns `429` with `Retry-After`. Enable Turnstile for public registration — rate limits alone cannot stop an attacker rotating IPs and verified accounts.
+Registration and media uploads have additional rolling-window abuse limits per IP and per user; exhaustion returns `429` with `Retry-After`. Enable Turnstile for public registration — rate limits alone cannot stop an attacker rotating IPs and verified accounts. A background maintenance loop runs every 60 seconds to retry media cleanup jobs and finalize pending account deletions (server-bucket objects retry until removed; unreachable custom R2 buckets time out cleanly after a bounded retry budget so account erasure still completes).
 
 ### Human verification & logging
 

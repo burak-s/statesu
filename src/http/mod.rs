@@ -45,6 +45,14 @@ pub struct AppState {
     pub csp: Arc<str>,
 }
 
+impl AppState {
+    pub async fn run_maintenance(&self, now: i64) -> Result<(), Error> {
+        let media_result = self.media.run_maintenance(now).await;
+        self.auth_service.finish_deletions(now).await?;
+        media_result
+    }
+}
+
 #[derive(Clone)]
 pub struct Limiters {
     /// Everything except register/login.
@@ -85,6 +93,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/cli/revoke", post(auth::revoke_cli_token))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
+        .route("/auth/account/delete", post(auth::delete_account))
+        .route("/auth/account/deletion-status", post(auth::deletion_status))
         .route("/auth/verify", post(auth::verify))
         .route("/auth/resend", post(auth::resend))
         .route("/auth/pats", post(auth::create_pat).get(auth::list_pats))
@@ -337,6 +347,8 @@ fn class_for_method(method: &Method, path: &str) -> RouteClass {
             | "/auth/login"
             | "/auth/verify"
             | "/auth/resend"
+            | "/auth/account/delete"
+            | "/auth/account/deletion-status"
             | "/auth/cli/authorize"
             | "/auth/cli/exchange"
     ) {

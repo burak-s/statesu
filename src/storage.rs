@@ -351,6 +351,11 @@ impl ObjectStore for R2ObjectStore {
                 // The desired end state is already reached.
                 return Ok(());
             }
+            if matches!(response.status().as_u16(), 401 | 403) {
+                // Revoked or under-scoped bucket credentials fail distinctly
+                // from transient transport or 5xx faults.
+                return Err(Error::ConnectionInvalid);
+            }
             if !response.status().is_success() {
                 return Err(internal(format!(
                     "object delete failed with status {}",

@@ -5,7 +5,9 @@ use crate::auth::repo::UserRepository;
 use crate::auth::session_repo::{SESSION_ABSOLUTE_TTL, SessionRepository};
 use crate::auth::turnstile::TurnstileVerifier;
 use crate::auth::verification_repo::{RESEND_COOLDOWN_SECS, VerificationTokenRepository};
-use crate::auth::{AcceptedResponse, CredentialsRequest, MeResponse, UserRecord, VerifyRequest};
+use crate::auth::{
+    AcceptedResponse, CredentialsRequest, DeletionStatus, MeResponse, UserRecord, VerifyRequest,
+};
 use crate::clock::Clock;
 use crate::crypto::email::EmailCipher;
 use crate::crypto::email::{normalize_email, validate_email};
@@ -233,6 +235,53 @@ impl AuthService {
             csrf_token,
             max_age_secs: SESSION_ABSOLUTE_TTL,
         })
+    }
+
+    /// Re-authenticates the cookie owner before making deletion irreversible.
+    pub async fn request_deletion(
+        &self,
+        user: &UserRecord,
+        password: &str,
+        delete_custom_bucket_media: bool,
+    ) -> Result<String, Error> {
+        self.require_current_password(user, password).await?;
+        let receipt = token::generate(token::DELETION_RECEIPT_PREFIX)?;
+        self.users
+            .request_deletion(
+                user.id,
+                &token::hash(&receipt),
+                delete_custom_bucket_media,
+                self.clock.now(),
+            )
+            .await?;
+        Ok(receipt)
+    }
+
+    pub(crate) async fn require_current_password(
+        &self,
+        user: &UserRecord,
+        password: &str,
+    ) -> Result<(), Error> {
+        if password.len() > crate::crypto::password::MAX_PASSWORD_BYTES
+            || !self.hasher.verify(password, &user.password_hash).await?
+        {
+            return Err(Error::InvalidCredentials);
+        }
+        Ok(())
+    }
+
+    pub async fn deletion_status(&self, receipt: &str) -> Result<DeletionStatus, Error> {
+        if !token::well_formed(receipt, token::DELETION_RECEIPT_PREFIX) {
+            return Err(Error::DeletionReceiptNotFound);
+        }
+        self.users
+            .deletion_status(&token::hash(receipt), self.clock.now())
+            .await?
+            .ok_or(Error::DeletionReceiptNotFound)
+    }
+
+    pub async fn finish_deletions(&self, now: i64) -> Result<(), Error> {
+        self.users.finish_deletions(now).await
     }
 
     pub async fn me(&self, user: &UserRecord) -> Result<MeResponse, Error> {

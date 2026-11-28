@@ -37,16 +37,15 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let assets = Arc::new(EmbeddedDocs);
     let app = build_app(config, clock, assets).await?;
 
-    // Media maintenance: object cleanup retries still run when the request
-    // that failed is long gone.
-    let maintenance_media = app.state.media.clone();
+    // Durable cleanup retries continue after the initiating request is gone.
+    let maintenance = app.state.clone();
     tokio::spawn(async move {
         let clock = Arc::new(SystemClock);
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
-            match maintenance_media.run_maintenance(clock.now()).await {
+            match maintenance.run_maintenance(clock.now()).await {
                 Ok(()) => {}
-                Err(err) => tracing::error!(%err, "media maintenance failed"),
+                Err(err) => tracing::error!(%err, "background maintenance failed"),
             }
         }
     });

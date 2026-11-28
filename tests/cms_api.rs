@@ -2763,6 +2763,539 @@ async fn blog_delete_on_custom_connection_cleans_with_connection_material() {
     );
 }
 
+#[tokio::test]
+async fn account_deletion_retries_server_custom_and_preexisting_cleanup_jobs() {
+    use statesu::clock::Clock;
+    let (app, storage) = TestApp::with_server_storage().await;
+    let (cookie, csrf) = setup_session(&app, common::EMAIL).await;
+    let pat = common::create_pat(&app, &cookie, &csrf, true).await;
+    let server = session_blog(&app, &cookie, &csrf, "account-server").await;
+    let custom = session_blog(&app, &cookie, &csrf, "account-custom").await;
+    let earlier = session_blog(&app, &cookie, &csrf, "already-deleted").await;
+    let connection = app
+        .send(storage_json(
+            Method::POST,
+            &format!("/blogs/{custom}/storage-connections"),
+            &cookie,
+            &csrf,
+            connection_body("ABCDEF0123456789ABCDEF0123456789"),
+        ))
+        .await;
+    connection.status_check(StatusCode::CREATED);
+    app.send(storage_json(
+        Method::PUT,
+        &format!("/blogs/{custom}/media-storage"),
+        &cookie,
+        &csrf,
+        json!({ "connection_id": connection.json()["id"] }),
+    ))
+    .await
+    .status_check(StatusCode::OK);
+    for blog in [&server, &custom, &earlier] {
+        upload_raw(
+            &app,
+            Method::POST,
+            &format!("/blogs/{blog}/media"),
+            &pat,
+            media_png_bytes(),
+        )
+        .await
+        .status_check(StatusCode::CREATED);
+    }
+    let keys: Vec<_> = storage
+        .events()
+        .iter()
+        .filter_map(|event| event.strip_prefix("put:").map(str::to_owned))
+        .collect();
+    assert!(
+        keys.len() > 3,
+        "test uploads should include responsive variants"
+    );
+    common::authed(&app, Method::DELETE, &format!("/blogs/{earlier}"), &pat)
+        .await
+        .status_check(StatusCode::NO_CONTENT);
+    let queued = common::request_account_deletion(&app, &cookie, &csrf).await;
+    queued.status_check(StatusCode::ACCEPTED);
+    let body = queued.json();
+    let receipt = body["receipt"].as_str().unwrap();
+
+    // Fail across several maintenance cycles within the custom-bucket retry
+    // window. Failed paths and connection material must survive restart.
+    storage.fail_deletes(1000);
+    for _ in 0..3 {
+        app.clock.advance(3601);
+        app.app
+            .state
+            .run_maintenance(app.clock.now())
+            .await
+            .unwrap();
+    }
+    assert!(keys.iter().all(|key| storage.object(key).is_some()));
+    assert_eq!(
+        common::deletion_status(&app, receipt).await.json()["status"],
+        "needs_attention"
+    );
+    let pending_jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_jobs")
+        .fetch_one(&app.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        pending_jobs, 3,
+        "one job per image, including the earlier blog job"
+    );
+    let connections: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM storage_connections")
+        .fetch_one(&app.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        connections, 1,
+        "keep bucket credentials until the objects are gone"
+    );
+
+    // Reopen the DB with a fresh application instance before resuming.
+    let (mailer, _) = common::TestMailer::shared();
+    let restarted = statesu::bootstrap::build_app_with_storage(
+        app.app.state.config.clone(),
+        app.clock.clone(),
+        std::sync::Arc::new(common::TestAssets::standard()),
+        std::sync::Arc::new(mailer),
+        None,
+        storage.clone(),
+    )
+    .await
+    .unwrap();
+    let before = storage.used_credentials().len();
+    storage.fail_deletes(0);
+    app.clock.advance(3601);
+    restarted
+        .state
+        .run_maintenance(app.clock.now())
+        .await
+        .unwrap();
+    let used = storage.used_credentials();
+    assert!(
+        used[before..]
+            .iter()
+            .any(|entry| entry.ends_with("/media-bucket/ak-32bytes"))
+    );
+    assert!(
+        used[before..]
+            .iter()
+            .any(|entry| entry.ends_with("/statesu-bucket/server-key"))
+    );
+    assert!(keys.iter().all(|key| storage.object(key).is_none()));
+    assert_eq!(
+        common::deletion_status(&app, receipt).await.json()["status"],
+        "complete"
+    );
+    let connections: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM storage_connections")
+        .fetch_one(&app.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(connections, 0);
+}
+
+#[tokio::test]
+async fn account_deletion_does_not_overtake_an_in_flight_upload() {
+    use statesu::clock::Clock;
+    let (app, storage) = TestApp::with_server_storage().await;
+    let (cookie, csrf) = setup_session(&app, common::EMAIL).await;
+    let pat = common::create_pat(&app, &cookie, &csrf, true).await;
+    let blog = session_blog(&app, &cookie, &csrf, "account-racing-upload").await;
+    let path = format!("/blogs/{blog}/media");
+    let (landed, resume) = storage.pause_next_put();
+    let upload = upload_raw(&app, Method::POST, &path, &pat, media_png_bytes());
+    tokio::pin!(upload);
+    tokio::select! {
+        result = &mut upload => panic!("upload finished early: {}", result.status),
+        result = landed => result.unwrap(),
+    }
+    let keys = storage.events();
+    let source = keys[0].strip_prefix("put:").unwrap();
+    let queued = common::request_account_deletion(&app, &cookie, &csrf).await;
+    queued.status_check(StatusCode::ACCEPTED);
+    let body = queued.json();
+    let receipt = body["receipt"].as_str().unwrap();
+    app.clock.advance(120);
+    app.app
+        .state
+        .run_maintenance(app.clock.now())
+        .await
+        .unwrap();
+    assert!(
+        storage.object(source).is_some(),
+        "the existing upload still owns cleanup"
+    );
+    assert_eq!(
+        common::deletion_status(&app, receipt).await.json()["status"],
+        "pending"
+    );
+
+    resume.send(()).unwrap();
+    upload
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "forbidden");
+    // An upload abandoned due to account deletion records the real cause and
+    // must not flash `needs_attention` before cleanup has even tried running.
+    let job_error: Option<String> = sqlx::query_scalar("SELECT last_error FROM media_jobs")
+        .fetch_one(&app.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(job_error.as_deref(), Some("account deletion in progress"));
+    assert_eq!(
+        common::deletion_status(&app, receipt).await.json()["status"],
+        "pending"
+    );
+    app.app
+        .state
+        .run_maintenance(app.clock.now())
+        .await
+        .unwrap();
+    assert!(storage.object(source).is_none());
+    assert_eq!(
+        common::deletion_status(&app, receipt).await.json()["status"],
+        "complete"
+    );
+}
+
+#[tokio::test]
+async fn account_deletion_abandons_revoked_custom_bucket_without_wedging_account() {
+    use statesu::clock::Clock;
+    let (app, storage) = TestApp::with_server_storage().await;
+    let (cookie, csrf) = setup_session(&app, common::EMAIL).await;
+    let pat = common::create_pat(&app, &cookie, &csrf, true).await;
+    let server = session_blog(&app, &cookie, &csrf, "revoked-server").await;
+    let custom = session_blog(&app, &cookie, &csrf, "revoked-custom").await;
+    let connection = app
+        .send(storage_json(
+            Method::POST,
+            &format!("/blogs/{custom}/storage-connections"),
+            &cookie,
+            &csrf,
+            connection_body("ABCDEF0123456789ABCDEF0123456789"),
+        ))
+        .await;
+    connection.status_check(StatusCode::CREATED);
+    app.send(storage_json(
+        Method::PUT,
+        &format!("/blogs/{custom}/media-storage"),
+        &cookie,
+        &csrf,
+        json!({ "connection_id": connection.json()["id"] }),
+    ))
+    .await
+    .status_check(StatusCode::OK);
+
+    upload_raw(
+        &app,
+        Method::POST,
+        &format!("/blogs/{server}/media"),
+        &pat,
+        media_png_bytes(),
+    )
+    .await
+    .status_check(StatusCode::CREATED);
+    let server_keys: Vec<_> = storage
+        .events()
+        .iter()
+        .filter_map(|event| event.strip_prefix("put:").map(str::to_owned))
+        .collect();
+    upload_raw(
+        &app,
+        Method::POST,
+        &format!("/blogs/{custom}/media"),
+        &pat,
+        media_png_bytes(),
+    )
+    .await
+    .status_check(StatusCode::CREATED);
+    let custom_keys: Vec<_> = storage
+        .events()
+        .iter()
+        .filter_map(|event| event.strip_prefix("put:").map(str::to_owned))
+        .skip(server_keys.len())
+        .collect();
+    assert!(!server_keys.is_empty() && !custom_keys.is_empty());
+
+    // User revokes their custom R2 key before requesting account deletion.
+    storage.revoke_access_key("ak-32bytes");
+    let queued = common::request_account_deletion(&app, &cookie, &csrf).await;
+    queued.status_check(StatusCode::ACCEPTED);
+    let receipt = queued.json()["receipt"].as_str().unwrap().to_owned();
+
+    // First sweep after drain cleans server objects and gives the revoked
+    // custom bucket one retry before abandoning it.
+    app.clock.advance(120);
+    app.app
+        .state
+        .run_maintenance(app.clock.now())
+        .await
+        .unwrap();
+    assert!(server_keys.iter().all(|key| storage.object(key).is_none()));
+    assert!(custom_keys.iter().all(|key| storage.object(key).is_some()));
+    assert_eq!(
+        common::deletion_status(&app, &receipt).await.json()["status"],
+        "needs_attention"
+    );
+
+    // Second sweep abandons the revoked custom-bucket job and completes erasure.
+    app.clock.advance(60);
+    app.app
+        .state
+        .run_maintenance(app.clock.now())
+        .await
+        .unwrap();
+    let status = common::deletion_status(&app, &receipt).await.json();
+    assert_eq!(status["status"], "complete");
+    assert_eq!(status["external_cleanup_incomplete"], true);
+    assert!(status["completed_at"].is_i64());
+    assert!(custom_keys.iter().all(|key| storage.object(key).is_some()));
+    for statement in [
+        "SELECT COUNT(*) FROM users",
+        "SELECT COUNT(*) FROM blogs",
+        "SELECT COUNT(*) FROM media",
+        "SELECT COUNT(*) FROM media_jobs",
+        "SELECT COUNT(*) FROM storage_connections",
+    ] {
+        let count: i64 = sqlx::query_scalar(statement)
+            .fetch_one(&app.app.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{statement} should be 0");
+    }
+    // Email is freed for fresh registration.
+    app.send(common::json_request(
+        Method::POST,
+        "/auth/register",
+        json!({ "email": common::EMAIL, "password": common::PASSWORD }),
+    ))
+    .await
+    .status_check(StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn account_deletion_bounds_unreachable_custom_bucket_while_keeping_server_retrying() {
+    use statesu::clock::Clock;
+    let (app, storage) = TestApp::with_server_storage().await;
+    let (cookie, csrf) = setup_session(&app, common::EMAIL).await;
+    let pat = common::create_pat(&app, &cookie, &csrf, true).await;
+    let server = session_blog(&app, &cookie, &csrf, "bounded-server").await;
+    let custom = session_blog(&app, &cookie, &csrf, "bounded-custom").await;
+    let connection = app
+        .send(storage_json(
+            Method::POST,
+            &format!("/blogs/{custom}/storage-connections"),
+            &cookie,
+            &csrf,
+            connection_body("ABCDEF0123456789ABCDEF0123456789"),
+        ))
+        .await;
+    connection.status_check(StatusCode::CREATED);
+    app.send(storage_json(
+        Method::PUT,
+        &format!("/blogs/{custom}/media-storage"),
+        &cookie,
+        &csrf,
+        json!({ "connection_id": connection.json()["id"] }),
+    ))
+    .await
+    .status_check(StatusCode::OK);
+    for blog in [&server, &custom] {
+        upload_raw(
+            &app,
+            Method::POST,
+            &format!("/blogs/{blog}/media"),
+            &pat,
+            media_png_bytes(),
+        )
+        .await
+        .status_check(StatusCode::CREATED);
+    }
+    let all_keys: Vec<_> = storage
+        .events()
+        .iter()
+        .filter_map(|event| event.strip_prefix("put:").map(str::to_owned))
+        .collect();
+    let (server_keys, custom_keys) = all_keys.split_at(all_keys.len() / 2);
+
+    let queued = common::request_account_deletion(&app, &cookie, &csrf).await;
+    queued.status_check(StatusCode::ACCEPTED);
+    let receipt = queued.json()["receipt"].as_str().unwrap().to_owned();
+
+    // Fail past MAX_JOB_ATTEMPTS (8): custom bucket gives up, server bucket
+    // keeps retrying indefinitely.
+    storage.fail_deletes(1000);
+    for _ in 0..9 {
+        app.clock.advance(3601);
+        app.app
+            .state
+            .run_maintenance(app.clock.now())
+            .await
+            .unwrap();
+    }
+    let pending_jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_jobs")
+        .fetch_one(&app.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(pending_jobs, 1, "only the server-bucket job keeps retrying");
+    assert_eq!(
+        common::deletion_status(&app, &receipt).await.json()["status"],
+        "needs_attention"
+    );
+
+    // Once server storage recovers, server objects are cleaned and deletion
+    // completes with the external-cleanup-incomplete flag.
+    storage.fail_deletes(0);
+    app.clock.advance(3601);
+    app.app
+        .state
+        .run_maintenance(app.clock.now())
+        .await
+        .unwrap();
+    assert!(server_keys.iter().all(|key| storage.object(key).is_none()));
+    assert!(custom_keys.iter().all(|key| storage.object(key).is_some()));
+    let status = common::deletion_status(&app, &receipt).await.json();
+    assert_eq!(status["status"], "complete");
+    assert_eq!(status["external_cleanup_incomplete"], true);
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&app.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 0);
+}
+
+#[tokio::test]
+async fn account_deletion_opt_out_keeps_custom_bucket_media_while_cleaning_server_media() {
+    use statesu::clock::Clock;
+    let (app, storage) = TestApp::with_server_storage().await;
+    let (cookie, csrf) = setup_session(&app, common::EMAIL).await;
+    let pat = common::create_pat(&app, &cookie, &csrf, true).await;
+    let server = session_blog(&app, &cookie, &csrf, "optout-server").await;
+    let custom = session_blog(&app, &cookie, &csrf, "optout-custom").await;
+    let connection = app
+        .send(storage_json(
+            Method::POST,
+            &format!("/blogs/{custom}/storage-connections"),
+            &cookie,
+            &csrf,
+            connection_body("ABCDEF0123456789ABCDEF0123456789"),
+        ))
+        .await;
+    connection.status_check(StatusCode::CREATED);
+    app.send(storage_json(
+        Method::PUT,
+        &format!("/blogs/{custom}/media-storage"),
+        &cookie,
+        &csrf,
+        json!({ "connection_id": connection.json()["id"] }),
+    ))
+    .await
+    .status_check(StatusCode::OK);
+    upload_raw(
+        &app,
+        Method::POST,
+        &format!("/blogs/{server}/media"),
+        &pat,
+        media_png_bytes(),
+    )
+    .await
+    .status_check(StatusCode::CREATED);
+    let server_keys: Vec<_> = storage
+        .events()
+        .iter()
+        .filter_map(|event| event.strip_prefix("put:").map(str::to_owned))
+        .collect();
+    upload_raw(
+        &app,
+        Method::POST,
+        &format!("/blogs/{custom}/media"),
+        &pat,
+        media_png_bytes(),
+    )
+    .await
+    .status_check(StatusCode::CREATED);
+    let custom_keys: Vec<_> = storage
+        .events()
+        .iter()
+        .filter_map(|event| event.strip_prefix("put:").map(str::to_owned))
+        .skip(server_keys.len())
+        .collect();
+
+    let queued = common::request_account_deletion_keeping_custom_media(&app, &cookie, &csrf).await;
+    queued.status_check(StatusCode::ACCEPTED);
+    let receipt = queued.json()["receipt"].as_str().unwrap().to_owned();
+
+    app.clock.advance(120);
+    app.app
+        .state
+        .run_maintenance(app.clock.now())
+        .await
+        .unwrap();
+
+    assert!(server_keys.iter().all(|key| storage.object(key).is_none()));
+    assert!(custom_keys.iter().all(|key| storage.object(key).is_some()));
+    let events = storage.events();
+    assert!(
+        custom_keys
+            .iter()
+            .all(|key| !events.iter().any(|event| event == &format!("delete:{key}"))),
+        "custom bucket keys must not be touched when user opts out"
+    );
+    let status = common::deletion_status(&app, &receipt).await.json();
+    assert_eq!(status["status"], "complete");
+    assert!(status.get("external_cleanup_incomplete").is_none());
+    for statement in [
+        "SELECT COUNT(*) FROM users",
+        "SELECT COUNT(*) FROM blogs",
+        "SELECT COUNT(*) FROM media",
+        "SELECT COUNT(*) FROM media_jobs",
+        "SELECT COUNT(*) FROM storage_connections",
+    ] {
+        let count: i64 = sqlx::query_scalar(statement)
+            .fetch_one(&app.app.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{statement} should be 0");
+    }
+}
+
+#[tokio::test]
+async fn due_jobs_runs_fresh_jobs_ahead_of_repeatedly_failing_retries() {
+    use statesu::media::media_repo::{MediaJobInsert, MediaRepository};
+    use uuid::Uuid;
+
+    let app = TestApp::new().await;
+    let token = register_token(&app, common::EMAIL, common::PASSWORD).await;
+    let blog = create_blog(&app, &token, "Fair", "fair-queue").await.json();
+    let owner_id = Uuid::parse_str(blog["owner_id"].as_str().unwrap()).unwrap();
+    let repo = MediaRepository::new(app.app.pool.clone());
+
+    let failing_id = Uuid::now_v7();
+    let fresh_id = Uuid::now_v7();
+    for (id, next_run_at) in [(failing_id, common::NOW - 100), (fresh_id, common::NOW)] {
+        repo.insert_job(&MediaJobInsert {
+            id,
+            owner_id,
+            media_id: None,
+            blog_id: None,
+            kind: "cleanup",
+            payload: "{}".to_owned(),
+            next_run_at,
+            created_at: common::NOW - 200,
+        })
+        .await
+        .unwrap();
+    }
+    repo.schedule_retry(&failing_id, 5, common::NOW - 50, "boom")
+        .await
+        .unwrap();
+
+    let due = repo.due_jobs(common::NOW, 8).await.unwrap();
+    assert_eq!(due.len(), 2);
+    assert_eq!(due[0].id, fresh_id);
+    assert_eq!(due[1].id, failing_id);
+}
+
 /// Storage that cannot resolve at snapshot time still leaves the object
 /// paths durable in a maintenance job: a returning config or row drains
 /// it, and no cascade ever erases the cleanup metadata with it.

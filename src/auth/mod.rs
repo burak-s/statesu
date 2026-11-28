@@ -6,6 +6,28 @@ pub mod session_repo;
 pub mod turnstile;
 pub mod verification_repo;
 
+/// Give already-authenticated writes time to drain before starting account
+/// cleanup. This exceeds the longest HTTP write timeout (media uploads).
+pub(crate) const ACCOUNT_DELETE_DRAIN_SECS: i64 = 60;
+pub const DELETION_RECEIPT_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeletionStage {
+    Pending,
+    NeedsAttention,
+    Complete,
+}
+
+#[derive(serde::Serialize)]
+pub struct DeletionStatus {
+    pub status: DeletionStage,
+    pub requested_at: i64,
+    pub completed_at: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub external_cleanup_incomplete: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct UserRecord {
     pub id: uuid::Uuid,

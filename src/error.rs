@@ -19,6 +19,7 @@ pub enum Error {
     PostNotFound,
     MediaNotFound,
     PatNotFound,
+    DeletionReceiptNotFound,
     /// Login succeeded cryptographically but the address was never confirmed.
     EmailNotVerified,
     /// The credentials were fine to check but the human-verification token was
@@ -109,6 +110,7 @@ impl Error {
             Error::PostNotFound => "post not found",
             Error::MediaNotFound => "media not found",
             Error::PatNotFound => "token not found",
+            Error::DeletionReceiptNotFound => "deletion receipt not found or expired",
             Error::EmailNotVerified => "email not verified",
             Error::TurnstileFailed => "turnstile verification failed",
             Error::SlugTaken => "slug already in use",
@@ -148,6 +150,7 @@ impl Error {
             Error::BlogNotFound
             | Error::PostNotFound
             | Error::PatNotFound
+            | Error::DeletionReceiptNotFound
             | Error::MediaNotFound => StatusCode::NOT_FOUND,
             Error::EmailNotVerified => StatusCode::FORBIDDEN,
             Error::TurnstileFailed => StatusCode::FORBIDDEN,

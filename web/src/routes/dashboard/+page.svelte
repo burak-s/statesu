@@ -39,18 +39,24 @@
 
 	// Blogs ------------------------------------------------------------------
 	// Views ------------------------------------------------------------------
-	/** @type {{ id: 'blogs'|'posts'|'settings'|'tokens', label: string, needsBlog?: boolean }[]} */
+	/** @typedef {'blogs'|'posts'|'settings'|'tokens'|'data'} View */
+	/** @type {{ id: View, label: string, description: string, needsBlog?: boolean }[]} */
 	const VIEWS = [
-		{ id: 'blogs', label: 'Blogs' },
-		{ id: 'posts', label: 'Posts', needsBlog: true },
-		{ id: 'settings', label: 'Settings', needsBlog: true },
-		{ id: 'tokens', label: 'API tokens' }
+		{ id: 'blogs', label: 'Blogs', description: 'Manage your blogs and choose one to work on.' },
+		{ id: 'posts', label: 'Posts', description: 'Write, edit, and publish your posts.', needsBlog: true },
+		{ id: 'settings', label: 'Settings', description: 'Configure your blog, website, and embedded posts.', needsBlog: true },
+		{ id: 'tokens', label: 'API tokens', description: 'Manage access for CLI tools and scripts.' },
+		{ id: 'data', label: 'Data', description: 'Manage account deletion.' }
 	];
-	/** @type {'blogs'|'posts'|'settings'|'tokens'} */
+	/** @type {View} */
 	let view = $state('blogs');
+	const activeView = $derived(VIEWS.find((item) => item.id === view));
 
-	/** @param {'blogs'|'posts'|'settings'|'tokens'} next */
+	/** @param {View} next */
 	function openView(next) {
+		if (next !== 'data') {
+			if (!deletionBusy) resetDeletionForm();
+		}
 		if ((next === 'posts' || next === 'settings') && !selectedBlogId && blogs.length) {
 			selectedBlogId = blogs[0].id;
 		}
@@ -152,6 +158,18 @@
 	let editorError = $state('');
 	let busy = $state(false);
 
+	// Account deletion -------------------------------------------------------
+	let confirmDeletion = $state(false);
+	let deleteCustomBucketMedia = $state(true);
+	let deletionPassword = $state('');
+	let deletionConfirmation = $state('');
+	let deletionBusy = $state(false);
+	let deletionError = $state('');
+	let showDeletionStatus = $state(false);
+	let deletionReceipt = $state('');
+	/** @type {{ status: 'pending' | 'needs_attention' | 'complete', completed_at?: number|null, external_cleanup_incomplete?: boolean } | null} */
+	let deletionStatus = $state(null);
+
 	// Media ------------------------------------------------------------------
 	/** @type {{ id: string, mime: string, status: string, width: number|null, height: number|null, stored_bytes: number, public_url: string|null, variants: { label: string, public_url: string, width: number|null, height: number|null }[], delete_warned?: boolean }[]} */
 	let media = $state([]);
@@ -205,18 +223,22 @@
 		}
 	}
 
+	function clearSession() {
+		me = null;
+		pats = [];
+		freshPat = null;
+		blogs = [];
+		selectedBlogId = null;
+		posts = [];
+		editor = null;
+		resetDeletionForm();
+	}
+
 	/** @param {{ unauthorized?: boolean }|undefined|null} result @returns {boolean} */
 	function signedOut(result) {
-		if (result?.unauthorized) {
-			me = null;
-			pats = [];
-			blogs = [];
-			selectedBlogId = null;
-			posts = [];
-			editor = null;
-			return true;
-		}
-		return false;
+		if (!result?.unauthorized) return false;
+		clearSession();
+		return true;
 	}
 
 	/** @param {SubmitEvent} event */
@@ -358,7 +380,7 @@
 		await selectBlog(nextId, view);
 	}
 
-	/** @param {string|null} id @param {'blogs'|'posts'|'settings'|'tokens'} nextView */
+	/** @param {string|null} id @param {View} nextView */
 	async function selectBlog(id, nextView = 'posts') {
 		selectedBlogId = id;
 		view = nextView;
@@ -872,14 +894,61 @@
 		await selectBlog(selectedBlogId);
 	}
 
+	function resetDeletionForm() {
+		confirmDeletion = false;
+		deleteCustomBucketMedia = true;
+		deletionConfirmation = deletionPassword = deletionError = '';
+	}
+
+	/** @param {SubmitEvent} event */
+	async function deleteAccount(event) {
+		event.preventDefault();
+		if (deletionBusy || !deletionPassword || deletionConfirmation !== 'DELETE') return;
+		deletionBusy = true;
+		deletionError = '';
+		const result = await request('/auth/account/delete', {
+			method: 'POST',
+			body: {
+				password: deletionPassword,
+				delete_custom_bucket_media: deleteCustomBucketMedia
+			}
+		});
+		deletionBusy = false;
+		deletionPassword = '';
+		if (!result.ok) {
+			if (result.error === 'invalid credentials') deletionError = 'The current password is incorrect.';
+			else if (!signedOut(result)) deletionError = result.error;
+			return;
+		}
+		clearSession();
+		deletionReceipt = result.data.receipt;
+		deletionStatus = { status: 'pending' };
+		showDeletionStatus = true;
+	}
+
+	/** @param {SubmitEvent} event */
+	async function checkDeletionStatus(event) {
+		event.preventDefault();
+		if (!deletionReceipt.trim() || deletionBusy) return;
+		deletionBusy = true;
+		deletionError = '';
+		const result = await request('/auth/account/deletion-status', {
+			method: 'POST', body: { receipt: deletionReceipt.trim() }
+		});
+		deletionBusy = false;
+		deletionStatus = result.ok ? result.data : null;
+		deletionError = result.error ?? '';
+	}
+
+	function closeDeletionStatus() {
+		deletionReceipt = deletionError = '';
+		deletionStatus = null;
+		showDeletionStatus = false;
+	}
+
 	async function signOut() {
 		await request('/auth/logout', { method: 'POST' });
-		me = null;
-		pats = [];
-		blogs = [];
-		selectedBlogId = null;
-		posts = [];
-		editor = null;
+		clearSession();
 	}
 
 	/** @param {number|null|undefined} unixSeconds */
@@ -895,7 +964,37 @@
 </svelte:head>
 
 <main class="dashboard">
-{#if !me}
+{#if !me && showDeletionStatus}
+	<section class="narrow" aria-labelledby="deletion-status-heading">
+		<a class="auth-brand" href="/">Statesu / Dashboard</a>
+		<h1 id="deletion-status-heading">Account deletion status</h1>
+		{#if deletionStatus}
+			<div role="status">
+				{#if deletionStatus.status === 'complete' && deletionStatus.external_cleanup_incomplete}
+					<p><strong>Deletion complete.</strong> Statesu removed your account, posts, settings, stored bucket credentials and server-hosted media. One or more connected R2 buckets could not be reached, so delete any remaining uploaded images directly in your R2 dashboard if you no longer want them.</p>
+					{#if deletionStatus.completed_at}<p>Completed at {formatTimestamp(deletionStatus.completed_at)} UTC.</p>{/if}
+				{:else if deletionStatus.status === 'complete'}
+					<p><strong>Deletion complete.</strong> Statesu removed the account, stored credentials and live data requested for cleanup.</p>
+					{#if deletionStatus.completed_at}<p>Completed at {formatTimestamp(deletionStatus.completed_at)} UTC.</p>{/if}
+				{:else if deletionStatus.status === 'needs_attention'}
+					<p><strong>Deletion delayed.</strong> A storage issue is delaying cleanup. If you connected a bucket, keep its credentials active until cleanup finishes or contact the site operator if the delay persists.</p>
+				{:else}
+					<p><strong>Deletion requested.</strong> Your account is signed out and your blogs are no longer served by Statesu. Storage cleanup may still be pending.</p>
+				{/if}
+			</div>
+		{/if}
+		<p>Save your receipt to check again without signing in. It expires 30 days after deletion completes.</p>
+		<form class="stack" onsubmit={checkDeletionStatus}>
+			<label for="deletion-receipt">Deletion receipt</label>
+			<input id="deletion-receipt" bind:value={deletionReceipt} autocomplete="off" spellcheck="false" required disabled={deletionBusy} oninput={() => { deletionStatus = null; deletionError = ''; }} />
+			<div class="row">
+				<button type="submit" disabled={deletionBusy || !deletionReceipt.trim()}>Check status</button>
+				<button type="button" class="link" disabled={deletionBusy} onclick={closeDeletionStatus}>Back to sign in</button>
+			</div>
+			{#if deletionError}<p class="error" role="alert">{deletionError}</p>{/if}
+		</form>
+	</section>
+{:else if !me}
 	<section class="narrow">
 		<a class="auth-brand" href="/">Statesu / Dashboard</a>
 		<h1>{authMode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
@@ -931,6 +1030,7 @@
 				<p class="error" role="alert">{authError}</p>
 			{/if}
 		</form>
+		<button type="button" class="link" onclick={() => (showDeletionStatus = true)} disabled={authBusy}>Check account deletion status</button>
 	</section>
 {:else}
 	<div class="shell">
@@ -979,15 +1079,15 @@
 			{/if}
 			<div class="menu-footer">
 				<a href="/docs/api">API documentation ↗</a>
-				<button type="button" class="link signout" onclick={signOut}>Sign out</button>
+				<button type="button" class="link signout" onclick={signOut} disabled={deletionBusy}>Sign out</button>
 			</div>
 		</aside>
 
 		<section class="content" aria-label="Dashboard content">
 			<header class="content-header">
 				<div>
-					<h1>{VIEWS.find((item) => item.id === view)?.label}</h1>
-					<p class="page-description">{view === 'blogs' ? 'Manage your blogs and choose one to work on.' : view === 'posts' ? 'Write, edit, and publish your posts.' : view === 'settings' ? 'Configure your blog, website, and embedded posts.' : 'Manage access for CLI tools and scripts.'}</p>
+					<h1>{activeView?.label}</h1>
+					<p class="page-description">{activeView?.description}</p>
 				</div>
 			</header>
 			{#if view === 'blogs'}
@@ -1278,6 +1378,39 @@
 					<EmbedAppearance blog={selectedBlog} save={saveAppearance} />
 				</section>
 				{/if}
+			{:else if view === 'data'}
+				<div class="view data-view">
+					<section class="panel" aria-labelledby="delete-account-heading">
+						<h2 id="delete-account-heading">Delete account</h2>
+						<p>This permanently deletes your account and cannot be undone.</p>
+						{#if confirmDeletion}
+							<ul>
+								<li>All sessions, API tokens and CLI grants are revoked immediately. Your blogs stop being served by Statesu.</li>
+								<li>Your account, blogs, posts (including drafts and deleted posts), settings and stored bucket credentials are removed from the live service.</li>
+								<li>Uploaded images and variants in Statesu storage are removed in the background, so image links pointing to deleted files (including in exported Markdown) will stop working.</li>
+								<li>For connected R2 buckets, choose below whether Statesu should also delete uploaded images from your buckets. If a bucket cannot be reached, account deletion still completes and you can remove those files directly in R2; unrelated bucket files are never touched.</li>
+								<li>This does not remove static pages on your site or third-party copies or caches. Backups may persist according to the operator’s retention policy.</li>
+							</ul>
+							<form class="stack" onsubmit={deleteAccount}>
+								<label class="check">
+									<input type="checkbox" bind:checked={deleteCustomBucketMedia} disabled={deletionBusy} />
+									Also delete uploaded images from my connected R2 buckets
+								</label>
+								<label for="deletion-password">Current password</label>
+								<input id="deletion-password" type="password" autocomplete="current-password" bind:value={deletionPassword} required disabled={deletionBusy} />
+								<label for="deletion-confirmation">Type DELETE to confirm</label>
+								<input id="deletion-confirmation" bind:value={deletionConfirmation} autocomplete="off" spellcheck="false" required disabled={deletionBusy} />
+								<div class="row">
+									<button type="submit" disabled={deletionBusy || !deletionPassword || deletionConfirmation !== 'DELETE'}>Permanently delete account</button>
+									<button type="button" class="link" onclick={resetDeletionForm} disabled={deletionBusy}>Cancel</button>
+								</div>
+								{#if deletionError}<p class="error" role="alert">{deletionError}</p>{/if}
+							</form>
+						{:else}
+							<div><button type="button" class="secondary" onclick={() => (confirmDeletion = true)}>Review account deletion</button></div>
+						{/if}
+					</section>
+				</div>
 			{:else}
 				<div class="view">
 					<p>Use tokens with <code>Authorization: Bearer …</code>. Keep them private; browser apps should use session sign-in instead.</p>
@@ -1359,6 +1492,7 @@
 	/* Sections are separated by whitespace, not containers. */
 	.dashboard .panel { display: grid; gap: 16px; padding: 0; margin-top: 48px; scroll-margin-top: 32px; min-width: 0; }
 	.view > .section-nav + .panel { margin-top: 16px; }
+	.dashboard .data-view > .panel:first-child { margin-top: 0; }
 	.panel > h2, .editor > h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.02em; }
 	.panel > p { margin: 0; font-size: 14px; }
 	.nav-count, .list-summary { font-size: 13px; font-variant-numeric: tabular-nums; }
