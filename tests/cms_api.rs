@@ -1032,8 +1032,7 @@ async fn post_rules_strict_json_limit_and_ownership() {
     .await
     .assert_error(StatusCode::BAD_REQUEST, "invalid input");
 
-    // Content beyond the transport limit is cut off deterministically; the
-    // field limit itself is enforced before storage.
+    // Markdown past its field limit is rejected even when the JSON fits.
     create_post(
         &app,
         &owner,
@@ -1047,7 +1046,7 @@ async fn post_rules_strict_json_limit_and_ownership() {
         &app,
         &owner,
         &blog_id,
-        json!({ "slug": "big-ok", "title": "x", "content_markdown": "a".repeat(100 * 1024) }),
+        json!({ "slug": "big-ok", "title": "x", "content_markdown": "\\".repeat(256 * 1024) }),
     )
     .await
     .status_check(StatusCode::CREATED);
@@ -1131,7 +1130,7 @@ async fn post_pagination_is_bounded_and_ordered() {
 }
 
 #[tokio::test]
-async fn strict_json_body_limit_is_256_kib_for_cms_writes() {
+async fn strict_json_body_limit_is_256_kib_for_blog_writes() {
     let app = TestApp::new().await;
     let token = register_token(&app, common::EMAIL, common::PASSWORD).await;
     let oversized = Request::builder()

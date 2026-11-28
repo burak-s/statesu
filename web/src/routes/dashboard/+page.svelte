@@ -3,6 +3,7 @@
 	import { isValidPostPath, originFromSiteAddress } from '#lib/integration.js';
 	import { buildMediaRenderer } from '../../embed/media-renderer.js';
 	import { removeMediaImages } from '#lib/media.js';
+	import { draftProblem, importDraftRows, readMarkdownDraft } from '#lib/markdown.js';
 	import Turnstile from '#lib/components/Turnstile.svelte';
 	import EmbedAppearance from '#lib/components/EmbedAppearance.svelte';
 
@@ -46,7 +47,7 @@
 		{ id: 'posts', label: 'Posts', description: 'Write, edit, and publish your posts.', needsBlog: true },
 		{ id: 'settings', label: 'Settings', description: 'Configure your blog, website, and embedded posts.', needsBlog: true },
 		{ id: 'tokens', label: 'API tokens', description: 'Manage access for CLI tools and scripts.' },
-		{ id: 'data', label: 'Data', description: 'Manage account deletion.' }
+		{ id: 'data', label: 'Data', description: 'Import Markdown or delete your account.' }
 	];
 	/** @type {View} */
 	let view = $state('blogs');
@@ -158,6 +159,28 @@
 	let editorError = $state('');
 	let busy = $state(false);
 
+	// Post data --------------------------------------------------------------
+	const MAX_IMPORT_FILES = 50;
+	/** @type {{ name: string, draft: import('#lib/markdown.js').Draft|null, error: string, imported: boolean }[]} */
+	let importRows = $state([]);
+	/** @type {string|null} */
+	let importBlogId = $state(null);
+	const importTarget = $derived(blogs.find((blog) => blog.id === (importBlogId ?? selectedBlogId))?.id ?? null);
+	let readingMarkdown = $state(false);
+	let importBusy = $state(false);
+	let importError = $state('');
+	const importProblems = $derived.by(() => {
+		const counts = new Map();
+		for (const { draft, imported } of importRows) {
+			if (draft && !imported) counts.set(draft.slug, (counts.get(draft.slug) ?? 0) + 1);
+		}
+		return importRows.map(({ draft, imported }) => draft && !imported
+			? draftProblem(draft) || (counts.get(draft.slug) > 1 ? 'Another selected file has this slug.' : '')
+			: '');
+	});
+	const importReady = $derived(importRows.filter(({ draft, imported }, index) => draft && !imported && !importProblems[index]).length);
+	const importedCount = $derived(importRows.filter(({ imported }) => imported).length);
+
 	// Account deletion -------------------------------------------------------
 	let confirmDeletion = $state(false);
 	let deleteCustomBucketMedia = $state(true);
@@ -231,6 +254,10 @@
 		selectedBlogId = null;
 		posts = [];
 		editor = null;
+		importRows = [];
+		importBlogId = null;
+		readingMarkdown = importBusy = false;
+		importError = '';
 		resetDeletionForm();
 	}
 
@@ -894,6 +921,50 @@
 		await selectBlog(selectedBlogId);
 	}
 
+	/** @param {Event} event */
+	async function chooseMarkdown(event) {
+		const input = /** @type {HTMLInputElement} */ (event.currentTarget);
+		const files = Array.from(input.files ?? []);
+		input.value = '';
+		if (!files.length) return;
+		importRows = [];
+		importError = '';
+		if (files.length > MAX_IMPORT_FILES) {
+			importError = `Choose up to ${MAX_IMPORT_FILES} files at a time.`;
+			return;
+		}
+		const account = me;
+		readingMarkdown = true;
+		const rows = await Promise.all(files.map(async (file) => {
+			try {
+				return { name: file.name, draft: await readMarkdownDraft(file), error: '', imported: false };
+			} catch (error) {
+				return { name: file.name, draft: null, error: error instanceof Error ? error.message : 'Could not read this file.', imported: false };
+			}
+		}));
+		if (me !== account) return;
+		importRows = rows;
+		readingMarkdown = false;
+	}
+
+	async function importMarkdown() {
+		if (!importTarget || !importReady || importBusy) return;
+		const account = me;
+		const path = `/blogs/${importTarget}/posts`;
+		importBlogId = importTarget;
+		importError = '';
+		const rows = importRows.filter(({ draft, imported }, index) => draft && !imported && !importProblems[index]);
+		importBusy = true;
+		const outcome = await importDraftRows(
+			rows,
+			(draft) => request(path, { method: 'POST', body: draft }),
+			(result) => me !== account || signedOut(result)
+		);
+		if (outcome.aborted) return;
+		importError = outcome.rateLimitedError;
+		importBusy = false;
+	}
+
 	function resetDeletionForm() {
 		confirmDeletion = false;
 		deleteCustomBucketMedia = true;
@@ -1380,6 +1451,50 @@
 				{/if}
 			{:else if view === 'data'}
 				<div class="view data-view">
+					<section class="panel" aria-labelledby="import-posts-heading">
+						<h2 id="import-posts-heading">Import Markdown</h2>
+						{#if !blogs.length}
+							<p>Create a blog in <button type="button" class="link" onclick={() => openView('blogs')}>Blogs</button> before importing posts.</p>
+						{:else}
+							<p>Choose up to {MAX_IMPORT_FILES} UTF-8 Markdown files and review their titles and slugs. Unzip exports before importing. Imports create new drafts without overwriting posts or restoring publication dates.</p>
+							<div class="stack">
+								<label for="import-blog">Import drafts into</label>
+								<select id="import-blog" value={importTarget} onchange={(event) => (importBlogId = event.currentTarget.value)} disabled={importBusy || importedCount > 0}>
+									{#each blogs as blog (blog.id)}<option value={blog.id}>{blog.name}</option>{/each}
+								</select>
+								<label for="markdown-files">Markdown files</label>
+								<input id="markdown-files" type="file" accept=".md,.markdown" multiple onchange={chooseMarkdown} disabled={readingMarkdown || importBusy} />
+							</div>
+							{#if readingMarkdown}<p role="status">Reading files…</p>{/if}
+							{#if importError}<p class="error" role="alert">{importError}</p>{/if}
+							{#if importRows.length}
+								<div class="table-scroll">
+									<table class="import-table" aria-label="Markdown import preview">
+										<thead><tr><th scope="col">File</th><th scope="col">Title</th><th scope="col">Slug</th><th scope="col">Status</th></tr></thead>
+										<tbody>
+											{#each importRows as row, index (row)}
+												<tr>
+													<td>{row.name}</td>
+													{#if row.draft}
+														<td><input aria-label={`Title for ${row.name}`} bind:value={row.draft.title} disabled={importBusy || row.imported} oninput={() => (row.error = '')} /></td>
+														<td><input aria-label={`Slug for ${row.name}`} bind:value={row.draft.slug} disabled={importBusy || row.imported} oninput={() => (row.error = '')} /></td>
+													{:else}
+														<td>—</td><td>—</td>
+													{/if}
+													<td>{row.imported ? 'Imported' : importProblems[index] || row.error || 'Ready'}</td>
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+								</div>
+								<div class="row">
+									<button type="button" onclick={importMarkdown} disabled={!importReady || !importTarget || importBusy}>{importBusy ? 'Importing…' : `Import drafts (${importReady})`}</button>
+									<button type="button" class="link" onclick={() => (importRows = [])} disabled={importBusy}>Clear files</button>
+								</div>
+								<p role="status">{importedCount} of {importRows.length} imported. Check the preview for any files that still need attention.</p>
+							{/if}
+						{/if}
+					</section>
 					<section class="panel" aria-labelledby="delete-account-heading">
 						<h2 id="delete-account-heading">Delete account</h2>
 						<p>This permanently deletes your account and cannot be undone.</p>
@@ -1570,11 +1685,14 @@
 	.stack > label:not(:first-child) { margin-top: 12px; }
 	label { font-size: 13px; font-weight: 600; }
 	.editor .stack { max-width: none; }
-	.stack input, .stack textarea, .editor input, .editor textarea, select {
+	.stack input, .stack textarea, .editor input, .editor textarea, .import-table input, select {
 		font: inherit; font-size: 14px; line-height: 1.5; padding: 12px 14px; border: 0; border-radius: 0; background: #000; color: #fff; width: 100%; min-width: 0; accent-color: #000;
 	}
 	input::placeholder, textarea::placeholder { color: #fff; opacity: .7; }
 	.stack .check input { width: 16px; height: 16px; padding: 0; flex: 0 0 16px; cursor: pointer; }
+	.stack input[type='file']::file-selector-button { background: #fff; color: #000; border: 0; padding: 4px 8px; margin-inline-end: 8px; font: inherit; }
+	.import-table td { overflow-wrap: anywhere; }
+	.import-table input { min-width: 120px; }
 	.stack textarea, .editor textarea { font-family: var(--mono); font-size: 13px; resize: vertical; }
 	.row { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin-block: 12px 6px; }
 	.row.wide { align-items: start; }

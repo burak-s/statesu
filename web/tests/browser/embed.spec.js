@@ -209,6 +209,32 @@ test('dashboard keeps a single title, sharp unframed sections and a usable layou
 	expect(errors).toEqual([]);
 });
 
+test('dashboard imports Markdown as drafts without overwriting', async ({ page, request, account }) => {
+	await createPost(request, account, 'taken');
+	await signIn(page, account);
+	await page.getByRole('button', { name: 'Data', exact: true }).click();
+	await expect(page.getByLabel('Import drafts into')).toHaveValue(account.blog.id);
+	await page.getByLabel('Markdown files').setInputFiles([
+		{ name: 'taken.md', mimeType: 'text/markdown', buffer: Buffer.from('# Replacement') },
+		{ name: 'export.md', mimeType: 'text/markdown', buffer: Buffer.from('---\ntitle: An exported post\nslug: imported\nstatus: published\n---\n# Imported body') }
+	]);
+	await expect(page.getByLabel('Title for export.md')).toHaveValue('An exported post');
+	await page.getByRole('button', { name: 'Import drafts (2)', exact: true }).click();
+	await expect(page.getByText('slug already in use', { exact: true })).toBeVisible();
+	await expect(page.getByRole('status')).toContainText('1 of 2 imported');
+
+	await page.getByLabel('Slug for taken.md').fill('new-slug');
+	await page.getByRole('button', { name: 'Import drafts (1)', exact: true }).click();
+	await expect(page.getByRole('status')).toContainText('2 of 2 imported');
+
+	const { items } = await json(await request.get(`${API}/blogs/${account.blog.id}/posts`, { headers: account.headers }));
+	expect(items).toEqual(expect.arrayContaining([
+		expect.objectContaining({ slug: 'taken', title: 'Post taken' }),
+		expect.objectContaining({ slug: 'new-slug', status: 'draft', content_markdown: '# Replacement' }),
+		expect.objectContaining({ slug: 'imported', status: 'draft', content_markdown: '# Imported body' })
+	]));
+});
+
 test('dashboard requires explicit account deletion confirmation and shows a receipt after sign-out', async ({ page, request, account }) => {
 	await createPost(request, account, 'disappears', { status: 'published' });
 	await signIn(page, account);

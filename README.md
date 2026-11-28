@@ -3,7 +3,7 @@
 A blog for your website, without rebuilding your website. Write in Markdown, publish from your terminal or the dashboard, and show posts on your existing site with an embed script or the public API.
 
 - **Hosted** at [statesu.com](https://statesu.com) — open the dashboard and start writing.
-- **Self-hosted** — one Rust binary and a SQLite file: email-verified accounts, sessions and personal access tokens, media images on R2 (the server's bucket or your own), self-serve account deletion with durable media cleanup, and per-blog CORS for public delivery. The dashboard and docs are embedded into the binary at compile time.
+- **Self-hosted** — one Rust binary and a SQLite file: email-verified accounts, sessions and personal access tokens, media images on R2 (the server's bucket or your own), Markdown file import, self-serve account deletion with durable media cleanup, and per-blog CORS for public delivery. The dashboard and docs are embedded into the binary at compile time.
 
 The server is the source of truth: no Git, no local post storage. Management routes (session or token) and public delivery (`/public/...`, per-blog CORS) are cleanly separated.
 

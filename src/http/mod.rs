@@ -74,10 +74,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// the connection drops long before the work could finish without one.
 const MEDIA_UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// JSON body limits: auth endpoints accept 16 KiB, blog/post endpoints
-/// accept 256 KiB so imported Markdown files fit.
 const AUTH_BODY_LIMIT: usize = 16 * 1024;
 const CMS_BODY_LIMIT: usize = 256 * 1024;
+// Valid Markdown and titles can double in size when JSON escapes quotes,
+// backslashes or newlines. Leave room for the slug, status and object keys.
+const POST_BODY_LIMIT: usize =
+    2 * (crate::post::service::MAX_CONTENT_BYTES + crate::post::service::MAX_TITLE_BYTES) + 1024;
 
 const X_FORWARDED_FOR: &str = "x-forwarded-for";
 
@@ -287,12 +289,11 @@ pub async fn request_core(State(state): State<AppState>, request: Request, next:
 }
 
 fn is_media_upload(method: &Method, path: &str) -> bool {
-    method == Method::POST && media_root_path(path) == Some("media")
+    method == Method::POST && blog_subresource(path) == Some("media")
 }
 
-/// The segment that tags a `/blogs/{blog_id}/{segment}` management path,
-/// deciding body limits and timeouts for the media upload.
-fn media_root_path(path: &str) -> Option<&str> {
+/// The segment that tags a `/blogs/{blog_id}/{segment}` management path.
+fn blog_subresource(path: &str) -> Option<&str> {
     let mut segments = path.split('/').filter(|segment| !segment.is_empty());
     if segments.next() != Some("blogs") {
         return None;
@@ -308,6 +309,8 @@ fn body_limit_for(state: &AppState, method: &Method, path: &str) -> Option<usize
                 Some(AUTH_BODY_LIMIT)
             } else if is_media_upload(method, path) {
                 Some(state.config.max_media_bytes)
+            } else if blog_subresource(path) == Some("posts") {
+                Some(POST_BODY_LIMIT)
             } else if path.starts_with("/blogs") {
                 Some(CMS_BODY_LIMIT)
             } else {

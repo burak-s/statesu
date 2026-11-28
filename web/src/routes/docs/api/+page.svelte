@@ -121,7 +121,7 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \
 </section>
 
 <section>
-	<h2>Account deletion</h2>
+	<h2>Markdown import and account deletion</h2>
 	<p>Account deletion lives in the dashboard's <strong>Data</strong> view and uses <code>/auth</code> routes (personal access tokens are rejected).</p>
 	<div class="table-scroll">
 		<table>
@@ -133,6 +133,9 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \
 			</tbody>
 		</table>
 	</div>
+	<h3>Markdown import</h3>
+	<p>In the dashboard, you can import up to 50 UTF-8 <code>.md</code>/<code>.markdown</code> files at a time as drafts without overwriting existing slugs. If a bulk import hits a rate limit (<code>429</code>), it pauses immediately and leaves the remaining files ready to resume.</p>
+	<h3>Account deletion</h3>
 	<p><code>POST /auth/account/delete</code> requires your current password and accepts an optional boolean <code>delete_custom_bucket_media</code> (default <code>true</code>). It immediately revokes every session, API token and CLI grant, stops serving your blogs on <code>/public/</code>, clears session cookies and returns <code>202 Accepted</code> with a one-time deletion receipt (<code>su_del_…</code>).</p>
 	<p>After a short drain window for in-flight requests, background maintenance removes uploaded media and then deletes the account, blogs, posts (including drafts and soft-deleted rows), settings and stored bucket credentials from live systems. Server-hosted media is always deleted; image links pointing to deleted files (including in exported Markdown) will stop working. For connected custom R2 buckets, pass <code>"delete_custom_bucket_media": false</code> to leave your own bucket files untouched, or keep the default to have Statesu remove them. If a connected bucket cannot be reached or its token was revoked, Statesu stops retrying after a bounded window, finishes deleting your account and stored credentials, and sets <code>external_cleanup_incomplete: true</code> on the receipt status so you can clean up any leftover files in R2 directly.</p>
 	<p>Check progress without signing in via <code>POST /auth/account/deletion-status</code> with <code>{'{"receipt":"su_del_…"}'}</code>. Responses report <code>pending</code>, <code>needs_attention</code> or <code>complete</code> (with optional <code>external_cleanup_incomplete: true</code>). Only the hashed receipt and timestamps are kept, and the receipt expires 30 days after deletion completes.</p>
