@@ -25,6 +25,8 @@
 		['/public/blogs/{blogSlug}/posts/{postSlug}', 'One published post with Markdown.']
 	];
 	const accountEndpoints = [
+		['GET', '/auth/export/posts', 'Download all live posts (drafts and published), grouped by blog. Session only.'],
+		['POST', '/auth/export/account', 'Download account data with current password confirmation. Session + CSRF only.'],
 		['POST', '/auth/account/delete', 'Re-authenticate with your password and queue permanent account deletion. Session + CSRF only.'],
 		['POST', '/auth/account/deletion-status', 'Check deletion progress with your one-time receipt without signing in.']
 	];
@@ -121,8 +123,8 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \
 </section>
 
 <section>
-	<h2>Markdown import and account deletion</h2>
-	<p>Account deletion lives in the dashboard's <strong>Data</strong> view and uses <code>/auth</code> routes (personal access tokens are rejected).</p>
+	<h2>Data export and account deletion</h2>
+	<p>Data portability and account deletion live in the dashboard's <strong>Data</strong> view and use session-only <code>/auth</code> routes (personal access tokens are rejected).</p>
 	<div class="table-scroll">
 		<table>
 			<thead><tr><th>Method / endpoint</th><th>Purpose</th></tr></thead>
@@ -133,8 +135,12 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \
 			</tbody>
 		</table>
 	</div>
-	<h3>Markdown import</h3>
+	<h3>Markdown export and import</h3>
+	<p><code>GET /auth/export/posts</code> returns <code>statesu-posts.zip</code> with one <code>&#123;blogSlug&#125;/&#123;postSlug&#125;.md</code> file per live draft or published post. It includes YAML front matter for the title, slug, status and dates. It excludes soft-deleted posts, blog settings and image files; existing image URLs stay in the Markdown.</p>
 	<p>In the dashboard, you can import up to 50 UTF-8 <code>.md</code>/<code>.markdown</code> files at a time as drafts without overwriting existing slugs. If a bulk import hits a rate limit (<code>429</code>), it pauses immediately and leaves the remaining files ready to resume.</p>
+	<h3>Account data export</h3>
+	<p><code>POST /auth/export/account</code> accepts <code>{'{"password":"…"}'}</code> and returns <code>statesu-account.zip</code>. It contains your email and verification date, retained access records, blog settings, custom bucket configuration without credentials, Markdown including retained soft-deleted posts, and a media inventory. It does not contact R2 or include image files, secrets, backups or provider logs.</p>
+	<p>Both exports return private, non-cacheable <code>application/zip</code> downloads. Only one export can be active per account (<code>429</code>); simultaneous exports across accounts are bounded per server process (<code>503</code>). An archive over the configured size limit returns <code>413</code> without sending a partial ZIP.</p>
 	<h3>Account deletion</h3>
 	<p><code>POST /auth/account/delete</code> requires your current password and accepts an optional boolean <code>delete_custom_bucket_media</code> (default <code>true</code>). It immediately revokes every session, API token and CLI grant, stops serving your blogs on <code>/public/</code>, clears session cookies and returns <code>202 Accepted</code> with a one-time deletion receipt (<code>su_del_…</code>).</p>
 	<p>After a short drain window for in-flight requests, background maintenance removes uploaded media and then deletes the account, blogs, posts (including drafts and soft-deleted rows), settings and stored bucket credentials from live systems. Server-hosted media is always deleted; image links pointing to deleted files (including in exported Markdown) will stop working. For connected custom R2 buckets, pass <code>"delete_custom_bucket_media": false</code> to leave your own bucket files untouched, or keep the default to have Statesu remove them. If a connected bucket cannot be reached or its token was revoked, Statesu stops retrying after a bounded window, finishes deleting your account and stored credentials, and sets <code>external_cleanup_incomplete: true</code> on the receipt status so you can clean up any leftover files in R2 directly.</p>
@@ -149,7 +155,7 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \
 		<li><strong>401 / 403:</strong> invalid authentication, insufficient permissions or an account quota reached.</li>
 		<li><strong>404 / 409:</strong> unknown resource or a conflicting slug/domain.</li>
 		<li><strong>429:</strong> rate limit reached; respect the <code>Retry-After</code> header. Uploads allow 20 attempts/minute and 200/day per IP, plus 10/minute and 100/day per user; failed uploads count toward these limits.</li>
-		<li><strong>500:</strong> server error.</li>
+		<li><strong>500 / 503:</strong> server error or temporary capacity limit (such as a concurrent Markdown export).</li>
 	</ul>
 	<p>Deleting a post removes it from public delivery but keeps its slug reserved. Revoking a token invalidates subsequent requests immediately.</p>
 </section>

@@ -30,10 +30,10 @@ export const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
  * @param {string} path
- * @param {{ method?: string, body?: unknown }} [options]
+ * @param {{ method?: string, body?: unknown, responseType?: 'json' | 'blob' }} [options]
  * @returns {Promise<Result>}
  */
-export async function request(path, { method = 'GET', body } = {}) {
+export async function request(path, { method = 'GET', body, responseType = 'json' } = {}) {
 	const unsafe = UNSAFE_METHODS.has(method.toUpperCase());
 	let response;
 	try {
@@ -51,7 +51,7 @@ export async function request(path, { method = 'GET', body } = {}) {
 		return { ok: false, data: null, error: 'network error — is the API running?', unauthorized: false, status: 0, retryAfter: null };
 	}
 
-	return readResponse(response);
+	return readResponse(response, responseType);
 }
 
 /**
@@ -72,17 +72,20 @@ export async function requestRaw(path, { method = 'POST', body } = {}) {
 	} catch {
 		return { ok: false, data: null, error: 'network error — is the API running?', unauthorized: false, status: 0, retryAfter: null };
 	}
-	return readResponse(response);
+	return readResponse(response, 'json');
 }
 
-/** @param {Response} response @returns {Promise<Result>} */
-async function readResponse(response) {
+/** @param {Response} response @param {'json' | 'blob'} responseType @returns {Promise<Result>} */
+async function readResponse(response, responseType) {
 	const retryHeader = response.headers?.get('retry-after');
 	const retryAfter = retryHeader && /^\d+$/.test(retryHeader.trim()) ? Number(retryHeader.trim()) : null;
 	let data = null;
 	try {
-		data = await response.json();
+		data = await (response.ok && responseType === 'blob' ? response.blob() : response.json());
 	} catch {
+		if (response.ok && responseType === 'blob') {
+			return { ok: false, data, error: 'The download was interrupted. Try again.', unauthorized: false, status: response.status, retryAfter: null };
+		}
 		// Some JSON responses (including 204) have no body.
 	}
 	if (response.status === 401) {

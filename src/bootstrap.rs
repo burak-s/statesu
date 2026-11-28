@@ -19,6 +19,7 @@ use crate::crypto::email::EmailCipher;
 use crate::crypto::password::PasswordHasher;
 use crate::crypto::secret::SecretCipher;
 use crate::error::{Error, InternalError};
+use crate::export::ExportService;
 use crate::http::rate_limit::RateLimiter;
 use crate::http::static_files::StaticAssets;
 use crate::http::{AppState, Limiters, build_router};
@@ -196,6 +197,12 @@ pub async fn build_app_with_storage(
     };
 
     let app_state = AppState {
+        exports: ExportService::new(
+            pool.clone(),
+            clock,
+            config.max_concurrent_exports,
+            config.max_export_bytes,
+        ),
         concurrency_gate: Arc::new(tokio::sync::Semaphore::new(config.max_concurrency)),
         config,
         auth_service,

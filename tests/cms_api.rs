@@ -1,5 +1,7 @@
 mod common;
 
+use std::io::{Cursor, Read};
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use serde_json::{Value, json};
@@ -1127,6 +1129,389 @@ async fn post_pagination_is_bounded_and_ordered() {
     )
     .await;
     assert_eq!(capped.json()["size"], 100);
+}
+
+#[tokio::test]
+async fn markdown_export_is_private_and_independent_of_post_pagination() {
+    let app = TestApp::new().await;
+    let owner = register_token(&app, common::EMAIL, common::PASSWORD).await;
+    let other = register_token(&app, "another@example.com", common::PASSWORD).await;
+    let (cookie, _) = common::login_session(&app, common::EMAIL, common::PASSWORD).await;
+    let path = "/auth/export/posts";
+
+    app.send(common::empty(Method::GET, path))
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "missing token");
+    common::authed(&app, Method::GET, path, &owner)
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "invalid token");
+
+    for (token, slug) in [
+        (&owner, "notebook"),
+        (&owner, "second"),
+        (&other, "foreign"),
+    ] {
+        let blog = create_blog(&app, token, slug, slug).await.json();
+        let id = blog["id"].as_str().unwrap();
+        let published = slug == "second";
+        let count = if slug == "notebook" { 21 } else { 1 };
+        for index in 0..count {
+            create_post(
+                &app,
+                token,
+                id,
+                json!({
+                    "slug": index.to_string(),
+                    "title": "Notes: \"A\" # B",
+                    "content_markdown": "\n# Hello\n\n![image](https://example.com/photo.webp)",
+                    "status": if published { "published" } else { "draft" },
+                }),
+            )
+            .await
+            .status_check(StatusCode::CREATED);
+        }
+        if slug == "notebook" {
+            let deleted = create_post(
+                &app,
+                token,
+                id,
+                json!({ "slug": "deleted", "title": "Deleted", "content_markdown": "Deleted" }),
+            )
+            .await
+            .json();
+            let post_id = deleted["id"].as_str().unwrap();
+            common::authed(
+                &app,
+                Method::DELETE,
+                &format!("/blogs/{id}/posts/{post_id}"),
+                token,
+            )
+            .await
+            .status_check(StatusCode::NO_CONTENT);
+        }
+    }
+
+    let mut request = common::empty(Method::GET, path);
+    request
+        .headers_mut()
+        .insert("cookie", common::cookie_header(&cookie));
+    let response = app.send(request).await;
+    response.status_check(StatusCode::OK);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(response.header("content-type"), Some("application/zip"));
+    assert_eq!(
+        response.header("content-disposition"),
+        Some("attachment; filename=\"statesu-posts.zip\"")
+    );
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(response.body)).unwrap();
+    let mut paths: Vec<_> = archive.file_names().map(Result::unwrap).collect();
+    paths.sort_unstable();
+    let mut expected: Vec<_> = (0..21)
+        .map(|index| format!("notebook/{index}.md"))
+        .collect();
+    expected.push("second/0.md".into());
+    expected.sort_unstable();
+    assert_eq!(paths, expected);
+
+    for (path, status, published_at) in [
+        ("notebook/0.md", "draft", "null".to_owned()),
+        ("second/0.md", "published", common::NOW.to_string()),
+    ] {
+        let mut markdown = String::new();
+        archive
+            .by_name(path)
+            .unwrap()
+            .read_to_string(&mut markdown)
+            .unwrap();
+        assert_eq!(
+            markdown,
+            format!(
+                "---\ntitle: \"Notes: \\\"A\\\" # B\"\nslug: \"0\"\nstatus: {status}\ncreated_at: {}\nupdated_at: {}\npublished_at: {published_at}\n---\n\n# Hello\n\n![image](https://example.com/photo.webp)",
+                common::NOW,
+                common::NOW,
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn account_export_is_owner_scoped_and_never_reads_from_r2() {
+    let (app, storage) = TestApp::with_storage().await;
+    let (cookie, csrf) = setup_session(&app, common::EMAIL).await;
+    let pat = common::create_pat(&app, &cookie, &csrf, true).await;
+    let blog = session_blog(&app, &cookie, &csrf, "personal-notes").await;
+    let other = register_token(&app, "foreign@example.com", common::PASSWORD).await;
+    create_blog(&app, &other, "Foreign blog", "foreign-blog")
+        .await
+        .status_check(StatusCode::CREATED);
+    set_origins(&app, &pat, &blog, json!(["https://personal.example"]))
+        .await
+        .status_check(StatusCode::OK);
+    set_appearance(
+        &app,
+        &pat,
+        &blog,
+        json!({ "embed_appearance": { "version": 1, "colors": { "link": "#000" } } }),
+    )
+    .await
+    .status_check(StatusCode::OK);
+    common::authed_json(
+        &app,
+        Method::POST,
+        &format!("/blogs/{blog}/appearance/variants"),
+        &pat,
+        json!({ "name": "My style", "embed_appearance": { "version": 1, "colors": { "link": "#fff" } } }),
+    )
+    .await
+    .status_check(StatusCode::CREATED);
+
+    let post = create_post(
+        &app,
+        &pat,
+        &blog,
+        json!({ "slug": "kept", "title": "Kept post", "content_markdown": "Private draft" }),
+    )
+    .await;
+    post.status_check(StatusCode::CREATED);
+    let deleted = create_post(
+        &app,
+        &pat,
+        &blog,
+        json!({ "slug": "removed", "title": "Removed post", "content_markdown": "Retained text" }),
+    )
+    .await;
+    deleted.status_check(StatusCode::CREATED);
+    let deleted_id = deleted.json()["id"].as_str().unwrap().to_owned();
+    common::authed(
+        &app,
+        Method::DELETE,
+        &format!("/blogs/{blog}/posts/{deleted_id}"),
+        &pat,
+    )
+    .await
+    .status_check(StatusCode::NO_CONTENT);
+
+    let connection = app
+        .send(storage_json(
+            Method::POST,
+            &format!("/blogs/{blog}/storage-connections"),
+            &cookie,
+            &csrf,
+            connection_body("ABCDEF0123456789ABCDEF0123456789"),
+        ))
+        .await;
+    connection.status_check(StatusCode::CREATED);
+    let connection_id = connection.json()["id"].as_str().unwrap().to_owned();
+    app.send(storage_json(
+        Method::PUT,
+        &format!("/blogs/{blog}/media-storage"),
+        &cookie,
+        &csrf,
+        json!({ "connection_id": connection_id }),
+    ))
+    .await
+    .status_check(StatusCode::OK);
+    upload_raw(
+        &app,
+        Method::POST,
+        &format!("/blogs/{blog}/media"),
+        &pat,
+        media_png_bytes(),
+    )
+    .await
+    .status_check(StatusCode::CREATED);
+    let previous_events = storage.events();
+    let previous_credentials = storage.used_credentials();
+
+    let path = "/auth/export/account";
+    let body = json!({ "password": common::PASSWORD });
+    app.send(json_request(Method::POST, path, body.clone()))
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "missing token");
+    app.send(authed_json(Method::POST, path, &pat, body.clone()))
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "invalid token");
+    let mut without_csrf = json_request(Method::POST, path, body.clone());
+    without_csrf
+        .headers_mut()
+        .insert("cookie", common::cookie_header(&cookie));
+    app.send(without_csrf)
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "forbidden");
+    app.send(storage_json(
+        Method::POST,
+        path,
+        &cookie,
+        &csrf,
+        json!({ "password": "incorrect" }),
+    ))
+    .await
+    .assert_error(StatusCode::UNAUTHORIZED, "invalid credentials");
+    let response = app
+        .send(storage_json(Method::POST, path, &cookie, &csrf, body))
+        .await;
+    response.status_check(StatusCode::OK);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        response.header("content-disposition"),
+        Some("attachment; filename=\"statesu-account.zip\"")
+    );
+    assert_eq!(
+        response
+            .header("content-length")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap(),
+        response.body.len()
+    );
+    assert_eq!(storage.events(), previous_events);
+    assert_eq!(storage.used_credentials(), previous_credentials);
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(response.body)).unwrap();
+    let mut entries = std::collections::BTreeMap::new();
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        for forbidden in [
+            &pat,
+            &csrf,
+            "ak-32bytes",
+            "sk-64bytes-long-enough",
+            "password_hash",
+            "token_hash",
+            "email_ciphertext",
+            "foreign-blog",
+            "foreign@example.com",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "unexpected value in {}",
+                file.name().unwrap()
+            );
+        }
+        entries.insert(file.name().unwrap().into_owned(), text);
+    }
+    let json = |name: &str| serde_json::from_str::<Value>(&entries[name]).unwrap();
+    assert_eq!(entries.len(), 7);
+    assert_eq!(json("manifest.json")["format_version"], 1);
+    assert_eq!(json("account.json")["email"], common::EMAIL);
+    assert_eq!(json("account.json")["email_verified_at"], common::NOW);
+    let access = json("access.json");
+    assert!(
+        access
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "session")
+    );
+    assert!(
+        access
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "api_token"
+                && item["scopes"] == "content:read content:write")
+    );
+    let blogs = json("blogs.json");
+    assert_eq!(blogs.as_array().unwrap().len(), 1);
+    assert_eq!(blogs[0]["origins"], json!(["https://personal.example"]));
+    assert_eq!(blogs[0]["embed_appearance"]["colors"]["link"], "#000000");
+    assert_eq!(blogs[0]["appearance_variants"][0]["name"], "My style");
+    assert_eq!(blogs[0]["preferred_storage_connection_id"], connection_id);
+    assert_eq!(blogs[0]["storage_connections"][0]["bucket"], "media-bucket");
+    let media = json("media.json");
+    assert_eq!(media[0]["connection_id"], connection_id);
+    assert!(
+        media[0]["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|variant| variant["label"] == "source")
+    );
+    assert!(entries["posts/personal-notes/kept.md"].contains("deleted_at: null"));
+    let deleted = &entries["posts/personal-notes/removed.md"];
+    assert!(deleted.contains(&format!("deleted_at: {}", common::NOW)));
+    assert!(deleted.ends_with("Retained text"));
+}
+
+#[tokio::test]
+async fn export_limits_follow_the_download_lifetime() {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    // One build slot allows up to 4 concurrent active downloads across accounts
+    // so slow readers cannot immediately starve new export builds.
+    let app = TestApp::build(|config| config.max_concurrent_exports = 1).await;
+    let mut sessions = Vec::new();
+    for index in 0..5 {
+        if index == 3 {
+            app.clock.advance(3600);
+        }
+        let (cookie, _) = setup_session(&app, &format!("exporter-{index}@example.com")).await;
+        sessions.push(cookie);
+    }
+    let download = |cookie: &str| {
+        let mut request = common::empty(Method::GET, "/auth/export/posts");
+        request
+            .headers_mut()
+            .insert("cookie", common::cookie_header(cookie));
+        app.router().oneshot(request)
+    };
+    let mut active = Vec::new();
+    for cookie in &sessions[..4] {
+        let response = download(cookie).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        active.push(response);
+    }
+    // Same account is rate-limited while its download is still open.
+    let busy = download(&sessions[0]).await.unwrap();
+    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(busy.headers().contains_key("retry-after"));
+    // Once all active download slots are occupied, another account gets 503.
+    assert_eq!(
+        download(&sessions[4]).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // Dropping a completed/closed download frees a slot immediately.
+    let stalled = active.remove(0);
+    drop(active.remove(0));
+    let fifth = download(&sessions[4]).await.unwrap();
+    assert_eq!(fifth.status(), StatusCode::OK);
+
+    // Slow-drip reads past the download deadline fail and release their slot.
+    app.clock.advance(301);
+    assert!(
+        stalled.into_body().collect().await.is_err(),
+        "stalled download must time out past deadline"
+    );
+    assert_eq!(
+        download(&sessions[0]).await.unwrap().status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn oversized_export_does_not_send_partial_zip_or_hold_slot() {
+    let app = TestApp::build(|config| config.max_export_bytes = 128).await;
+    let (cookie, csrf) = setup_session(&app, common::EMAIL).await;
+    for _ in 0..2 {
+        let response = app
+            .send(storage_json(
+                Method::POST,
+                "/auth/export/account",
+                &cookie,
+                &csrf,
+                json!({ "password": common::PASSWORD }),
+            ))
+            .await;
+        response.assert_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "export exceeds the configured size limit",
+        );
+        assert!(response.header("content-disposition").is_none());
+    }
 }
 
 #[tokio::test]

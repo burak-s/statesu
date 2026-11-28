@@ -39,6 +39,7 @@ pub enum Error {
     /// request with a fresh snapshot resolves it.
     RetrySnapshot,
     PayloadTooLarge,
+    ExportTooLarge,
     UnsupportedMediaType,
     RateLimited {
         retry_after_secs: u64,
@@ -120,6 +121,7 @@ impl Error {
             Error::ConnectionInUse => "storage connection in use",
             Error::RetrySnapshot => "conflicting changes, retry",
             Error::PayloadTooLarge => "request body too large",
+            Error::ExportTooLarge => "export exceeds the configured size limit",
             Error::UnsupportedMediaType => "unsupported media type",
             Error::RateLimited { .. } => "rate limit exceeded",
             Error::ServiceUnavailable => "service unavailable",
@@ -154,7 +156,7 @@ impl Error {
             | Error::MediaNotFound => StatusCode::NOT_FOUND,
             Error::EmailNotVerified => StatusCode::FORBIDDEN,
             Error::TurnstileFailed => StatusCode::FORBIDDEN,
-            Error::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Error::PayloadTooLarge | Error::ExportTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Error::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Error::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Error::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,

@@ -19,6 +19,7 @@ pub mod auth;
 pub mod blog;
 pub mod client_ip;
 pub mod error;
+mod export;
 pub mod json_body;
 pub mod media;
 pub mod post;
@@ -35,6 +36,7 @@ pub struct AppState {
     pub auth_service: crate::auth::service::AuthService,
     pub blogs: crate::blog::service::BlogService,
     pub posts: crate::post::service::PostService,
+    pub(crate) exports: crate::export::ExportService,
     pub media: crate::media::service::MediaService,
     pub assets: Arc<dyn static_files::StaticAssets>,
     /// Verification mail delivery; never called outside register/resend.
@@ -73,6 +75,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Decode/encode plus provider round-trips run inside one upload request;
 /// the connection drops long before the work could finish without one.
 const MEDIA_UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+const EXPORT_BUILD_TIMEOUT: Duration = Duration::from_secs(60);
 
 const AUTH_BODY_LIMIT: usize = 16 * 1024;
 const CMS_BODY_LIMIT: usize = 256 * 1024;
@@ -95,6 +98,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/cli/revoke", post(auth::revoke_cli_token))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
+        .route("/auth/export/posts", get(export::posts))
+        .route("/auth/export/account", post(export::account))
         .route("/auth/account/delete", post(auth::delete_account))
         .route("/auth/account/deletion-status", post(auth::deletion_status))
         .route("/auth/verify", post(auth::verify))
@@ -271,7 +276,9 @@ pub async fn request_core(State(state): State<AppState>, request: Request, next:
     let path = request.uri().path().to_owned();
     // Media processing plus storage round-traps run inside one request:
     // uploads get their own, longer window.
-    let timeout = if is_media_upload(request.method(), &path) {
+    let timeout = if matches!(path.as_str(), "/auth/export/posts" | "/auth/export/account") {
+        EXPORT_BUILD_TIMEOUT
+    } else if is_media_upload(request.method(), &path) {
         MEDIA_UPLOAD_TIMEOUT
     } else if is_write {
         WRITE_TIMEOUT
@@ -352,6 +359,7 @@ fn class_for_method(method: &Method, path: &str) -> RouteClass {
             | "/auth/resend"
             | "/auth/account/delete"
             | "/auth/account/deletion-status"
+            | "/auth/export/account"
             | "/auth/cli/authorize"
             | "/auth/cli/exchange"
     ) {

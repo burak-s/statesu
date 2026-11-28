@@ -209,7 +209,7 @@ test('dashboard keeps a single title, sharp unframed sections and a usable layou
 	expect(errors).toEqual([]);
 });
 
-test('dashboard imports Markdown as drafts without overwriting', async ({ page, request, account }) => {
+test('dashboard imports Markdown as drafts without overwriting and downloads a ZIP', async ({ page, request, account }) => {
 	await createPost(request, account, 'taken');
 	await signIn(page, account);
 	await page.getByRole('button', { name: 'Data', exact: true }).click();
@@ -233,6 +233,33 @@ test('dashboard imports Markdown as drafts without overwriting', async ({ page, 
 		expect.objectContaining({ slug: 'new-slug', status: 'draft', content_markdown: '# Replacement' }),
 		expect.objectContaining({ slug: 'imported', status: 'draft', content_markdown: '# Imported body' })
 	]));
+
+	const [download] = await Promise.all([
+		page.waitForEvent('download'),
+		page.getByRole('button', { name: 'Download Markdown ZIP' }).click()
+	]);
+	expect(download.suggestedFilename()).toBe('statesu-posts.zip');
+	const bytes = await readFile(await download.path());
+	expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 3, 4]));
+});
+
+test('account export asks for the current password and downloads a separate ZIP', async ({ page, account }) => {
+	await signIn(page, account);
+	await page.getByRole('button', { name: 'Data', exact: true }).click();
+	const password = page.getByLabel('Password for account export');
+	const downloadButton = page.getByRole('button', { name: 'Download account ZIP' });
+	await expect(downloadButton).toBeDisabled();
+	await password.fill('wrong password');
+	await downloadButton.click();
+	await expect(page.getByRole('alert')).toHaveText('The current password is incorrect.');
+	await expect(password).toHaveValue('');
+	await password.fill(PASSWORD);
+	const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()]);
+	expect(download.suggestedFilename()).toBe('statesu-account.zip');
+	const bytes = await readFile(await download.path());
+	expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 3, 4]));
+	expect(bytes.includes(Buffer.from('account.json'))).toBe(true);
+	await expect(password).toHaveValue('');
 });
 
 test('dashboard requires explicit account deletion confirmation and shows a receipt after sign-out', async ({ page, request, account }) => {

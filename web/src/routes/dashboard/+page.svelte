@@ -47,7 +47,7 @@
 		{ id: 'posts', label: 'Posts', description: 'Write, edit, and publish your posts.', needsBlog: true },
 		{ id: 'settings', label: 'Settings', description: 'Configure your blog, website, and embedded posts.', needsBlog: true },
 		{ id: 'tokens', label: 'API tokens', description: 'Manage access for CLI tools and scripts.' },
-		{ id: 'data', label: 'Data', description: 'Import Markdown or delete your account.' }
+		{ id: 'data', label: 'Data', description: 'Import Markdown, export your data, or delete your account.' }
 	];
 	/** @type {View} */
 	let view = $state('blogs');
@@ -56,6 +56,7 @@
 	/** @param {View} next */
 	function openView(next) {
 		if (next !== 'data') {
+			exportPassword = '';
 			if (!deletionBusy) resetDeletionForm();
 		}
 		if ((next === 'posts' || next === 'settings') && !selectedBlogId && blogs.length) {
@@ -169,6 +170,11 @@
 	let readingMarkdown = $state(false);
 	let importBusy = $state(false);
 	let importError = $state('');
+	/** @type {'posts' | 'account' | null} */
+	let exporting = $state(null);
+	let postsExportError = $state('');
+	let accountExportError = $state('');
+	let exportPassword = $state('');
 	const importProblems = $derived.by(() => {
 		const counts = new Map();
 		for (const { draft, imported } of importRows) {
@@ -257,7 +263,8 @@
 		importRows = [];
 		importBlogId = null;
 		readingMarkdown = importBusy = false;
-		importError = '';
+		exporting = null;
+		importError = postsExportError = accountExportError = exportPassword = '';
 		resetDeletionForm();
 	}
 
@@ -965,6 +972,39 @@
 		importBusy = false;
 	}
 
+	/** @param {'posts' | 'account'} kind */
+	async function downloadExport(kind) {
+		const isAccount = kind === 'account';
+		if (exporting || (isAccount && !exportPassword)) return;
+		const account = me;
+		exporting = kind;
+		postsExportError = accountExportError = '';
+		const options = isAccount ? { method: 'POST', body: { password: exportPassword } } : {};
+		if (isAccount) exportPassword = '';
+		const result = await request(`/auth/export/${kind}`, { ...options, responseType: 'blob' });
+		if (me !== account) return;
+		exporting = null;
+		if (!result.ok) {
+			if (isAccount && result.error === 'invalid credentials') accountExportError = 'The current password is incorrect.';
+			else if (!signedOut(result)) {
+				const error = result.error === 'service unavailable'
+					? 'Exports are busy. Try again shortly.'
+					: result.status === 429 && result.retryAfter
+						? `Too many requests. Wait ${result.retryAfter}s and try again.`
+						: result.error;
+				if (isAccount) accountExportError = error;
+				else postsExportError = error;
+			}
+			return;
+		}
+		const url = URL.createObjectURL(result.data);
+		const link = document.createElement('a');
+		link.href = url;
+		link.download = `statesu-${kind}.zip`;
+		link.click();
+		setTimeout(() => URL.revokeObjectURL(url), 60_000);
+	}
+
 	function resetDeletionForm() {
 		confirmDeletion = false;
 		deleteCustomBucketMedia = true;
@@ -1451,6 +1491,23 @@
 				{/if}
 			{:else if view === 'data'}
 				<div class="view data-view">
+					<section class="panel" aria-labelledby="export-posts-heading">
+						<h2 id="export-posts-heading">Export posts</h2>
+						<p>Download a ZIP with one Markdown file per draft or published post, grouped by blog. Deleted posts, image files and blog settings aren’t included. Existing image links stay in the Markdown.</p>
+						<div><button type="button" onclick={() => downloadExport('posts')} disabled={exporting !== null}>{exporting === 'posts' ? 'Preparing download…' : 'Download Markdown ZIP'}</button></div>
+						{#if postsExportError}<p class="error" role="alert">{postsExportError}</p>{/if}
+					</section>
+					<section class="panel" id="export-account" aria-labelledby="export-account-heading">
+						<h2 id="export-account-heading">Export account data</h2>
+						<p>Download your email address, retained session and API token records, blog settings, posts (including retained deleted posts), and media inventory. This does not include image files, credentials, backups, or provider logs.</p>
+						<p>This ZIP contains personal data. Keep it somewhere private.</p>
+						<form class="stack" onsubmit={(event) => { event.preventDefault(); downloadExport('account'); }}>
+							<label for="export-password">Password for account export</label>
+							<input id="export-password" type="password" autocomplete="current-password" bind:value={exportPassword} required disabled={exporting !== null} />
+							<div><button type="submit" disabled={exporting !== null || !exportPassword}>{exporting === 'account' ? 'Preparing download…' : 'Download account ZIP'}</button></div>
+							{#if accountExportError}<p class="error" role="alert">{accountExportError}</p>{/if}
+						</form>
+					</section>
 					<section class="panel" aria-labelledby="import-posts-heading">
 						<h2 id="import-posts-heading">Import Markdown</h2>
 						{#if !blogs.length}
@@ -1497,7 +1554,7 @@
 					</section>
 					<section class="panel" aria-labelledby="delete-account-heading">
 						<h2 id="delete-account-heading">Delete account</h2>
-						<p>This permanently deletes your account and cannot be undone.</p>
+						<p>This is permanent. <a href="#export-account">Export your account data</a> before continuing if you want to keep a copy.</p>
 						{#if confirmDeletion}
 							<ul>
 								<li>All sessions, API tokens and CLI grants are revoked immediately. Your blogs stop being served by Statesu.</li>

@@ -850,6 +850,8 @@ pub fn test_config(db_path: std::path::PathBuf) -> Config {
         // different budget shrink it further through `build(configure)`.
         max_posts_per_user: 64,
         max_total_content_bytes: 2 * 1024 * 1024,
+        max_concurrent_exports: 2,
+        max_export_bytes: 8 * 1024 * 1024,
         log_json: false,
         turnstile_secret: None,
         media_key: [11u8; 32],
