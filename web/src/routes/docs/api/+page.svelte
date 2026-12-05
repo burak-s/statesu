@@ -8,6 +8,7 @@
 		['PATCH', '/blogs/{blogID}', 'Rename a blog or update its domain.'],
 		['PUT', '/blogs/{blogID}/origins', 'Replace allowed browser origins.'],
 		['PUT', '/blogs/{blogID}/appearance', 'Replace the saved embed appearance; null clears it.'],
+		['PUT', '/blogs/{blogID}/pages', 'Replace SSR page settings (site_origin, paths, nav, stylesheet); null disables SSR pages.'],
 		['GET', '/blogs/{blogID}/posts', 'List your posts, including drafts.'],
 		['POST', '/blogs/{blogID}/posts', 'Create a post: slug, title, content_markdown; optional status or scheduled_at.'],
 		['GET', '/blogs/{blogID}/posts/{postID}', 'Read a post.'],
@@ -21,8 +22,9 @@
 	];
 	const publicEndpoints = [
 		['/public/blogs/{blogSlug}', 'Blog profile, including the saved embed appearance when set.'],
-		['/public/blogs/{blogSlug}/posts', 'Published posts, newest first.'],
-		['/public/blogs/{blogSlug}/posts/{postSlug}', 'One published post with Markdown.']
+		['/public/blogs/{blogSlug}/posts', 'Published posts, newest first, with excerpt and optional cover_image (?include=html adds content_html).'],
+		['/public/blogs/{blogSlug}/posts/{postSlug}', 'One published post with content_markdown, sanitized content_html, excerpt, cover_image, and media metadata.'],
+		['/public/blogs/{blogSlug}/pages[/{*path}]', 'Proxy-ready SSR HTML (blog index, post pages, 404) and sitemap.xml when SSR page settings are configured.']
 	];
 	const accountEndpoints = [
 		['GET', '/auth/export/posts', 'Download all live posts (drafts and published), grouped by blog. Session only.'],
@@ -124,7 +126,8 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \
 		</table>
 	</div>
 	<Terminal code={'curl --fail-with-body -sS \\\n  https://statesu.com/public/blogs/writing-desk/posts/hello-world'} />
-	<p>Browser reads require an allowed origin; server-side requests do not. Treat returned Markdown as untrusted and sanitize it when rendering. When a post references uploaded media, the response gains a <code>media</code> array with the canonical source URL, source dimensions and responsive variants — extra data, the Markdown itself is unchanged. The blog profile response likewise gains <code>embed_appearance</code> while one is saved; it is the same document the v2 embed applies.</p>
+	<p>Browser reads require an allowed origin; server-side requests do not. Public JSON responses include weak <code>ETag</code> (supporting <code>If-None-Match</code> → <code>304 Not Modified</code>) and <code>Cache-Control: public, max-age=60, stale-while-revalidate=300</code>. Single-post responses always include server-sanitized <code>content_html</code>, plain-text <code>excerpt</code>, and optional <code>cover_image</code> alongside <code>content_markdown</code> and referenced <code>media</code> metadata. Listings include <code>excerpt</code> and <code>cover_image</code> by default, and include <code>content_html</code> when <code>?include=html</code> is passed. The blog profile response likewise gains <code>embed_appearance</code> while one is saved.</p>
+	<p>When a blog saves SSR page settings via <code>PUT /blogs/&#123;blogID&#125;/pages</code>, <code>GET</code> and <code>HEAD</code> requests to <code>/public/blogs/&#123;blogSlug&#125;/pages/...</code> serve complete HTML pages and <code>sitemap.xml</code> ready for reverse-proxying from Nginx, Caddy, Vercel, or Netlify. See the <a href="/docs/integration">web integration guide</a> for framework and proxy recipes.</p>
 </section>
 
 <section>

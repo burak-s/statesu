@@ -1,6 +1,6 @@
 # Statesu
 
-A blog for your website, without rebuilding your website. Write in Markdown, publish from your terminal or the dashboard, and show posts on your existing site with an embed script or the public API.
+A blog for your website, without rebuilding your website. Write in Markdown, publish from your terminal or the dashboard, and deliver posts on your existing site via enriched public JSON (`content_html`, `excerpt`, `cover_image` for Next.js, Astro, TanStack Start, SvelteKit), proxy-ready Rust SSR HTML pages (`/public/blogs/{slug}/pages/...` for Nginx, Caddy, Vercel, Netlify), or the drop-in `/embed/v2.js` script.
 
 - **Hosted** at [statesu.com](https://statesu.com) — open the dashboard and start writing.
 - **Self-hosted** — one Rust binary and a SQLite file: email-verified accounts, sessions and personal access tokens, media images on R2 (the server's bucket or your own), Markdown ZIP export/import, private account data exports, self-serve account deletion with durable media cleanup, and per-blog CORS for public delivery. The dashboard and docs are embedded into the binary at compile time.
@@ -166,6 +166,7 @@ STATESU_SERVER=https://cms.example.com STATESU_TOKEN=su_pat_... \
 
 ```
 src/           Rust crate: http/ (handlers+middleware), auth|blog|post/ (service+repo),
+               render/ (Markdown→HTML, appearance CSS, SSR pages+sitemap),
                crypto/ (hashing, encryption, tokens), cli/ (stscli), bin/ (targets)
 migrations/    SQLx migrations, applied automatically on startup
 web/           SvelteKit dashboard + embed script (built into assets/dist)
