@@ -34,8 +34,9 @@ paths, including the removed web-app pages, return 404.
 The prerendered site defaults to English. In the browser it uses the first
 supported preferred language unless the user has already saved a choice. The
 language picker loads Turkish, German, French or Italian on demand and saves
-manual choices in the current browser. Guide prose, standalone embeds, and
-published Markdown are not translated by this picker.
+manual choices in the current browser. The web integration guide is localized;
+other guide prose, standalone embeds, and published Markdown are not translated
+by this picker.
 
 Svelte components call `t` from `src/lib/i18n/index.svelte.js`. Add new messages
 with the same key in all five JSON catalogs in `src/lib/i18n/`. Use ICU arguments

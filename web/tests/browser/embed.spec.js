@@ -118,6 +118,38 @@ test('site languages switch in place and persist across navigation and reloads',
 	await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
 });
 
+test('the integration guide switches language without changing links or code', async ({ page }) => {
+	await page.goto(`${API}/docs/integration`);
+	const picker = page.locator('#statesu-language');
+	const guide = page.locator('main > div[lang]');
+	const title = guide.getByRole('heading', { level: 1 });
+	await expect(title).toHaveText('How to add a blog to your existing website');
+
+	for (const [locale, heading, security, codeLabel] of [
+		['tr', 'Mevcut web sitenize nasıl blog eklersiniz?', 'Güvenlik ve HTML oluşturma', 'Kod örneği'],
+		['de', 'So fügen Sie Ihrer bestehenden Website einen Blog hinzu', 'Sicherheit und Rendering', 'Codebeispiel'],
+		['it', 'Come aggiungere un blog al tuo sito esistente', 'Sicurezza e rendering', 'Esempio di codice'],
+		['fr', 'Ajouter un blog à votre site existant', 'Sécurité et rendu', 'Exemple de code']
+	]) {
+		await picker.selectOption(locale);
+		await expect(guide).toHaveAttribute('lang', locale);
+		await expect(title).toHaveText(heading);
+		await expect(page).toHaveTitle(`${heading} | Statesu`);
+		await expect(guide.getByRole('heading', { name: security })).toBeVisible();
+		await expect(guide.getByRole('link', { name: /content_html/ })).toHaveAttribute('href', '#ssr-frameworks');
+		await expect(guide.locator('#ssr-frameworks p code').filter({ hasText: 'GET /public/blogs/{blog}/posts/{slug}' })).toBeVisible();
+		await expect(guide.getByRole('region', { name: codeLabel }).filter({ hasText: 'data-base-path="/blog"' })).toBeVisible();
+		await expect(guide).not.toContainText('integration.');
+		await expect(page.locator('main > p')).toHaveCount(0);
+	}
+
+	await page.reload();
+	await expect(title).toHaveText('Ajouter un blog à votre site existant');
+	await page.getByRole('link', { name: 'CLI', exact: true }).click();
+	await expect(page.locator('main > div')).toHaveAttribute('lang', 'en');
+	await expect(page.locator('main > p')).toHaveText('Cette page est actuellement disponible uniquement en anglais.');
+});
+
 test.describe('supported browser language', () => {
 	test.use({ locale: 'de-CH' });
 
