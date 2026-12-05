@@ -22,6 +22,8 @@ pub struct Blog {
     pub origins: Vec<String>,
     #[serde(default)]
     pub embed_appearance: Option<crate::blog::appearance::EmbedAppearance>,
+    #[serde(default)]
+    pub page_settings: Option<crate::blog::pages::PageSettings>,
 }
 
 /// Uploaded media as the server reports it; `public_url` is the address
@@ -222,6 +224,25 @@ impl Api {
                 Some(pat),
             )
             .json(&serde_json::json!({ "embed_appearance": appearance }))
+            .send()
+            .await?,
+        )
+        .await
+    }
+
+    pub async fn set_page_settings(
+        &self,
+        pat: &str,
+        blog_id: &str,
+        page_settings: Option<&crate::blog::pages::PageSettings>,
+    ) -> Result<Blog, CliError> {
+        self.json_ok(
+            self.request(
+                reqwest::Method::PUT,
+                &format!("/blogs/{blog_id}/pages"),
+                Some(pat),
+            )
+            .json(&serde_json::json!({ "page_settings": page_settings }))
             .send()
             .await?,
         )
