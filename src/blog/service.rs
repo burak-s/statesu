@@ -3,6 +3,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::blog::appearance::{self as appearance_json, EmbedAppearance};
+use crate::blog::pages::{self as pages_json, PageSettings};
 use crate::blog::repo::BlogRepository;
 use crate::blog::{AppearanceVariantRow, BlogRow};
 use crate::clock::Clock;
@@ -32,6 +33,9 @@ pub struct BlogResponse {
     /// Saved embed appearance; omitted entirely while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embed_appearance: Option<EmbedAppearance>,
+    /// Saved SSR page settings; omitted entirely while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_settings: Option<PageSettings>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -187,6 +191,49 @@ where
     deserializer.deserialize_option(AppearanceVisitor)
 }
 
+/// Strict JSON request body for replacing the saved SSR page settings.
+/// Replace semantics: the field must be present; an explicit `null` clears it
+/// and disables the SSR pages endpoint.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplacePageSettingsRequest {
+    #[serde(deserialize_with = "deserialize_clearable_page_settings")]
+    pub page_settings: Option<PageSettings>,
+}
+
+fn deserialize_clearable_page_settings<'de, D>(
+    deserializer: D,
+) -> Result<Option<PageSettings>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Visitor;
+
+    struct PageSettingsVisitor;
+
+    impl<'de> Visitor<'de> for PageSettingsVisitor {
+        type Value = Option<PageSettings>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a page_settings document, or null to clear")
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            let parsed = <PageSettings as serde::Deserialize>::deserialize(deserializer)?;
+            Ok(Some(parsed))
+        }
+    }
+
+    deserializer.deserialize_option(PageSettingsVisitor)
+}
+
 /// Blog rules: field validation, domain/origin normalization, ownership and
 /// limit enforcement. Repos are injected; no globals.
 #[derive(Clone)]
@@ -227,6 +274,7 @@ impl BlogService {
             domain,
             origins: Vec::new(),
             embed_appearance: None,
+            page_settings: None,
             created_at: now,
             updated_at: now,
         })
@@ -302,6 +350,36 @@ impl BlogService {
             .update_appearance(&blog_id, &owner_id, stored.as_deref(), now)
             .await?;
         blog.embed_appearance = stored;
+        blog.updated_at = now;
+        self.blog_response(blog).await
+    }
+
+    /// Replaces the saved SSR page settings (or clears them with `null`).
+    pub async fn set_page_settings(
+        &self,
+        owner_id: Uuid,
+        blog_id_param: &str,
+        request: &ReplacePageSettingsRequest,
+    ) -> Result<BlogResponse, Error> {
+        let blog_id = parse_uuid_v7(blog_id_param)?;
+        let mut blog = self
+            .blogs
+            .find_for_owner(&owner_id, &blog_id)
+            .await?
+            .ok_or(Error::BlogNotFound)?;
+        let mut settings = request.page_settings.clone();
+        if let Some(value) = settings.as_mut() {
+            value.validate()?;
+        }
+        let stored = match &settings {
+            Some(value) => Some(pages_json::to_json(value)?),
+            None => None,
+        };
+        let now = self.clock.now();
+        self.blogs
+            .update_page_settings(&blog_id, &owner_id, stored.as_deref(), now)
+            .await?;
+        blog.page_settings = stored;
         blog.updated_at = now;
         self.blog_response(blog).await
     }
@@ -453,20 +531,15 @@ impl BlogService {
         self.blogs.origins_for_slug(slug).await
     }
 
-    pub async fn public_blog(&self, slug: &str) -> Result<PublicBlogResponse, Error> {
+    pub async fn public_blog_row(&self, slug: &str) -> Result<BlogRow, Error> {
         self.blogs
             .find_by_slug(slug)
             .await?
-            .map(|row| PublicBlogResponse {
-                name: row.name,
-                slug: row.slug,
-                domain: row.domain,
-                embed_appearance: row
-                    .embed_appearance
-                    .as_deref()
-                    .and_then(appearance_json::parse_saved),
-            })
             .ok_or(Error::BlogNotFound)
+    }
+
+    pub async fn public_blog(&self, slug: &str) -> Result<PublicBlogResponse, Error> {
+        Ok(public_blog_response(self.public_blog_row(slug).await?))
     }
 
     async fn blog_response(&self, row: BlogRow) -> Result<BlogResponse, Error> {
@@ -481,9 +554,27 @@ impl BlogService {
                 .embed_appearance
                 .as_deref()
                 .and_then(appearance_json::parse_saved),
+            page_settings: row
+                .page_settings
+                .as_deref()
+                .and_then(pages_json::parse_saved),
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
+    }
+}
+
+/// Projects a stored blog row into its public delivery shape (no owner IDs or
+/// management metadata).
+pub fn public_blog_response(row: BlogRow) -> PublicBlogResponse {
+    PublicBlogResponse {
+        name: row.name,
+        slug: row.slug,
+        domain: row.domain,
+        embed_appearance: row
+            .embed_appearance
+            .as_deref()
+            .and_then(appearance_json::parse_saved),
     }
 }
 
@@ -570,7 +661,13 @@ fn split_host_port(authority: &str) -> Result<(String, Option<String>), Error> {
         let Some((literal, remainder)) = rest.split_once(']') else {
             return Err(Error::InvalidInput);
         };
-        let port = remainder.strip_prefix(':').map(str::to_owned);
+        let port = if remainder.is_empty() {
+            None
+        } else if let Some(port) = remainder.strip_prefix(':') {
+            Some(port.to_owned())
+        } else {
+            return Err(Error::InvalidInput);
+        };
         return Ok((format!("[{literal}]"), port));
     }
     match authority.split_once(':') {
@@ -661,6 +758,9 @@ mod host_tests {
             "https://-a.example",        // label starts with hyphen
             "https://a_b.example",       // underscore
             "https://[::1",              // unbalanced bracket
+            "https://[::1]garbage",      // trailing text after IPv6 bracket
+            "https://[::1];script-src",  // CSP injection after IPv6 bracket
+            "http://[::1]8080",          // missing colon before port
             "https://[not-ip6]",         // not an IPv6 literal
             "https://a..b",              // empty label
         ] {
