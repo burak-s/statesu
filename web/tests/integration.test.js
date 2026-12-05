@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isValidPostPath, originFromSiteAddress } from '../src/lib/integration.js';
+import { buildPageSettingsPayload, proxySnippets, ROOT_SLUG_PATTERN } from '../src/lib/pages.js';
 import { removeMediaImages } from '../src/lib/media.js';
 import { draftProblem, importDraftRows, readMarkdownDraft } from '../src/lib/markdown.js';
 import { execFile } from 'node:child_process';
@@ -368,4 +369,86 @@ test('the demo build exports a crawlable sample blog at the nested demo path', a
 	} finally {
 		await rm(temp, { recursive: true, force: true });
 	}
+});
+
+test('page settings payload builder validates origin and normalizes paths', () => {
+	const bad = buildPageSettingsPayload({ site_origin: 'not a url' });
+	assert.equal(bad.payload, null);
+	assert.ok(bad.error);
+
+	const good = buildPageSettingsPayload({
+		site_origin: 'burakselcuk.me',
+		base_path: '/',
+		index_path: '/blog/',
+		lang: 'tr',
+		excluded_slugs: 'about, notes , ',
+		nav_links: [{ label: 'Home', href: '/' }, { label: '', href: '' }],
+		stylesheet_url: '/assets/blog.css'
+	});
+	assert.equal(good.error, '');
+	assert.deepEqual(good.payload, {
+		version: 1,
+		site_origin: 'https://burakselcuk.me',
+		base_path: '/',
+		index_path: '/blog',
+		lang: 'tr',
+		excluded_slugs: ['about', 'notes'],
+		nav_links: [{ label: 'Home', href: '/' }],
+		stylesheet_url: '/assets/blog.css'
+	});
+});
+
+test('proxy snippet generator supports both /blog and root-slug layouts', () => {
+	const standard = proxySnippets('writing', { base_path: '/blog' }, 'https://statesu.com');
+	assert.match(standard.nginx, /proxy_pass https:\/\/statesu\.com\/public\/blogs\/writing\/pages\/blog;/);
+	assert.match(standard.caddy, /@statesu_pages path \/blog \/blog\/\*/);
+	assert.match(standard.caddy, /handle @statesu_pages \{/);
+	assert.doesNotMatch(standard.caddy, /handle \/blog\*/);
+	assert.match(standard.caddy, /rewrite \* \/public\/blogs\/writing\/pages\{uri\}/);
+	assert.match(standard.vercel, /"source": "\/blog\/:path\*"/);
+	assert.match(standard.netlify, /\/blog\/\* https:\/\/statesu\.com\/public\/blogs\/writing\/pages\/blog\/:splat 200/);
+
+	const root = proxySnippets('burak', { base_path: '/', index_path: '/blog' }, 'https://statesu.com');
+	assert.match(root.nginx, /location = \/blog/);
+	assert.match(root.nginx, /location = \/blog\/sitemap\.xml/);
+	assert.match(root.nginx, /proxy_intercept_errors on;/);
+	assert.equal(root.previewUrl, 'https://statesu.com/public/blogs/burak/pages/blog');
+
+	// Root Nginx and Caddy regexes match the exact backend slug grammar (including double hyphens and 63-char bound).
+	const nginxRegex = root.nginx.match(/location ~ "([^"]+)"/)?.[1];
+	const caddyRegex = root.caddy.match(/path_regexp ([^\s]+)/)?.[1];
+	assert.equal(nginxRegex, ROOT_SLUG_PATTERN);
+	assert.equal(caddyRegex, ROOT_SLUG_PATTERN);
+	const slugRe = new RegExp(ROOT_SLUG_PATTERN);
+	for (const valid of ['/a', '/0', '/hello-world', '/release--notes', `/${'a'.repeat(63)}`]) {
+		assert.equal(slugRe.test(valid), true, `expected root matcher to accept ${valid}`);
+	}
+	for (const invalid of ['/', '/-lead', '/trail-', '/Upper', '/a/b', '/a.html', `/${'a'.repeat(64)}`]) {
+		assert.equal(slugRe.test(invalid), false, `expected root matcher to reject ${invalid}`);
+	}
+
+	// Root base_path AND root index_path: targets .../pages cleanly (no trailing-slash miss) + /sitemap.xml.
+	const rootBoth = proxySnippets('burak', { base_path: '/', index_path: '/' }, 'https://statesu.com');
+	assert.match(rootBoth.nginx, /location = \/ \{\n\s+proxy_pass https:\/\/statesu\.com\/public\/blogs\/burak\/pages;/);
+	assert.match(rootBoth.nginx, /location = \/sitemap\.xml/);
+	assert.match(rootBoth.caddy, /rewrite \* \/public\/blogs\/burak\/pages\n/);
+	assert.match(rootBoth.vercel, /"destination": "https:\/\/statesu\.com\/public\/blogs\/burak\/pages"/);
+	assert.match(rootBoth.netlify, /^\/ https:\/\/statesu\.com\/public\/blogs\/burak\/pages 200/m);
+	assert.equal(rootBoth.previewUrl, 'https://statesu.com/public/blogs/burak/pages');
+
+	// Split non-root base_path (/posts) and index_path (/news): forwards both /news + /news/sitemap.xml AND /posts.
+	const split = proxySnippets('writing', { base_path: '/posts', index_path: '/news' }, 'https://statesu.com');
+	assert.match(split.nginx, /location = \/news \{/);
+	assert.match(split.nginx, /location = \/news\/sitemap\.xml \{/);
+	assert.match(split.nginx, /location \/posts\/ \{/);
+	assert.match(split.caddy, /handle \/news \{/);
+	assert.match(split.caddy, /handle \/news\/sitemap\.xml \{/);
+	assert.match(split.caddy, /@statesu_pages path \/posts \/posts\/\*/);
+	assert.doesNotMatch(split.caddy, /handle \/posts\*/);
+	assert.match(split.vercel, /"source": "\/news"/);
+	assert.match(split.vercel, /"source": "\/news\/sitemap\.xml"/);
+	assert.match(split.vercel, /"source": "\/posts\/:path\*"/);
+	assert.match(split.netlify, /\/news https:\/\/statesu\.com\/public\/blogs\/writing\/pages\/news 200/);
+	assert.match(split.netlify, /\/news\/sitemap\.xml https:\/\/statesu\.com\/public\/blogs\/writing\/pages\/news\/sitemap\.xml 200/);
+	assert.match(split.netlify, /\/posts\/\* https:\/\/statesu\.com\/public\/blogs\/writing\/pages\/posts\/:splat 200/);
 });
