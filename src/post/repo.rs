@@ -280,6 +280,26 @@ impl PostRepository {
         .await
         .map_err(|_| failed("public post count"))
     }
+
+    /// Lean sitemap projection: fetches only `(slug, published_at, updated_at)`
+    /// for published posts without loading Markdown bodies.
+    pub async fn list_published_sitemap(
+        &self,
+        blog_id: &uuid::Uuid,
+        limit: i64,
+    ) -> Result<Vec<(String, i64, i64)>, Error> {
+        sqlx::query_as::<_, (String, i64, i64)>(
+            "SELECT slug, COALESCE(published_at, 0), updated_at FROM posts \
+             WHERE blog_id = ? AND deleted_at IS NULL AND status = ? \
+             ORDER BY published_at DESC, id DESC LIMIT ?",
+        )
+        .bind(blog_id.to_string())
+        .bind(STATUS_PUBLISHED)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| failed("public sitemap query"))
+    }
 }
 
 /// Unique violations map to a stable slug conflict; anything else stays
