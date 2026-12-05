@@ -41,6 +41,10 @@ kamadak-exif = "0.6"
 # Private ZIP spools are automatically removed with their file handle.
 tempfile = "3"
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Pure-Rust Markdown parser + HTML sanitizer powering public JSON content_html
+# and proxy-ready SSR pages.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+ammonia = "4"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -113,6 +113,7 @@ const BLOG_RECORDS: &str = "
         'created_at', b.created_at, 'updated_at', b.updated_at,
         'origins', json((SELECT json_group_array(origin ORDER BY origin) FROM blog_origins WHERE blog_id = b.id)),
         'embed_appearance', CASE WHEN json_valid(b.embed_appearance) THEN json(b.embed_appearance) END,
+        'page_settings', CASE WHEN json_valid(b.page_settings) THEN json(b.page_settings) END,
         'appearance_variants', json((SELECT json_group_array(json_object(
             'id', v.id, 'name', v.name, 'appearance', CASE WHEN json_valid(v.appearance) THEN json(v.appearance) END,
             'created_at', v.created_at

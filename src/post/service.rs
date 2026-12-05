@@ -81,6 +81,14 @@ pub struct PublicPostResponse {
     pub published_at: i64,
 }
 
+/// Public delivery projection pairing the wire payload with `updated_at`
+/// so HTTP handlers can compute weak `ETag`s without leaking management fields.
+#[derive(Debug, Clone)]
+pub struct PublicPostRecord {
+    pub post: PublicPostResponse,
+    pub updated_at: i64,
+}
+
 /// Shared list envelope for management and public listings.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ListResponse<T> {
@@ -296,7 +304,7 @@ impl PostService {
         blog_slug: &str,
         page_param: Option<&str>,
         size_param: Option<&str>,
-    ) -> Result<(ListResponse<PublicPostResponse>, Uuid), Error> {
+    ) -> Result<(ListResponse<PublicPostRecord>, Uuid), Error> {
         let blog_id = self.public_blog_id(blog_slug).await?;
         let page = parse_page_number(page_param)?;
         let size = parse_page_size(size_param)?;
@@ -312,7 +320,7 @@ impl PostService {
         let total = self.posts.count_published(&blog_id).await?;
         Ok((
             ListResponse {
-                items: rows.into_iter().map(PublicPostResponse::from).collect(),
+                items: rows.into_iter().map(PublicPostRecord::from).collect(),
                 page,
                 size,
                 total,
@@ -327,17 +335,62 @@ impl PostService {
         &self,
         blog_slug: &str,
         post_slug: &str,
-    ) -> Result<(PublicPostResponse, Uuid), Error> {
+    ) -> Result<(PublicPostRecord, Uuid), Error> {
         let blog_id = self.public_blog_id(blog_slug).await?;
+        let record = self.public_post_for_blog(&blog_id, post_slug).await?;
+        Ok((record, blog_id))
+    }
+
+    /// Public read of one published post when the caller already resolved the blog.
+    pub async fn public_post_for_blog(
+        &self,
+        blog_id: &Uuid,
+        post_slug: &str,
+    ) -> Result<PublicPostRecord, Error> {
         let row = self
             .posts
-            .find_by_slug(&blog_id, post_slug)
+            .find_by_slug(blog_id, post_slug)
             .await?
             .ok_or(Error::PostNotFound)?;
         if row.status != STATUS_PUBLISHED {
             return Err(Error::PostNotFound);
         }
-        Ok((PublicPostResponse::from(row), blog_id))
+        Ok(PublicPostRecord::from(row))
+    }
+
+    /// Bounded published posts for SSR blog index rendering, newest first.
+    pub async fn public_index_posts(
+        &self,
+        blog_id: &Uuid,
+        limit: u32,
+    ) -> Result<Vec<PublicPostRecord>, Error> {
+        let rows = self
+            .posts
+            .page_published(blog_id, i64::from(limit), 0)
+            .await?;
+        Ok(rows.into_iter().map(PublicPostRecord::from).collect())
+    }
+
+    /// Lean sitemap rows for one blog (no Markdown bodies loaded).
+    pub async fn public_sitemap_entries(
+        &self,
+        blog_id: &Uuid,
+        limit: u32,
+    ) -> Result<Vec<crate::render::html::SitemapEntry>, Error> {
+        let rows = self
+            .posts
+            .list_published_sitemap(blog_id, i64::from(limit))
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(slug, published_at, updated_at)| crate::render::html::SitemapEntry {
+                    slug,
+                    published_at,
+                    updated_at,
+                },
+            )
+            .collect())
     }
 
     async fn owned_blog(
@@ -426,6 +479,16 @@ impl From<PostRow> for PublicPostResponse {
             title: row.title,
             content_markdown: row.content_markdown,
             published_at: row.published_at.unwrap_or_default(),
+        }
+    }
+}
+
+impl From<PostRow> for PublicPostRecord {
+    fn from(row: PostRow) -> PublicPostRecord {
+        let updated_at = row.updated_at;
+        PublicPostRecord {
+            post: PublicPostResponse::from(row),
+            updated_at,
         }
     }
 }

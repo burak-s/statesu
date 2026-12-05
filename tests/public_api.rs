@@ -497,7 +497,40 @@ async fn public_responses_are_cacheable_but_nosniffed() {
         .send(common::empty(Method::GET, "/public/blogs/public-blog"))
         .await;
     assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
-    assert!(response.header("cache-control").is_none());
+    assert_eq!(
+        response.header("cache-control"),
+        Some("public, max-age=60, stale-while-revalidate=300")
+    );
+    let etag = response.header("etag").expect("weak etag").to_owned();
+    assert!(etag.starts_with("W/\""));
+
+    // Matching If-None-Match short-circuits with 304 and an empty body.
+    let cached = app
+        .send(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/public/blogs/public-blog")
+                .header("if-none-match", &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(cached.status, StatusCode::NOT_MODIFIED);
+    assert!(cached.body.is_empty());
+    assert_eq!(cached.header("etag"), Some(etag.as_str()));
+
+    // Authorization headers still force no-store even on public delivery routes.
+    let authed = app
+        .send(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/public/blogs/public-blog")
+                .header("authorization", "Bearer dummy")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(authed.header("cache-control"), Some("no-store"));
 }
 // -------------------------------------------------------------------------
 // Public delivery metadata for referenced media
@@ -691,5 +724,572 @@ async fn deleted_media_drops_out_of_public_metadata() {
             .get("media")
             .and_then(|value| value.as_array())
             .is_none_or(|items| items.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn public_json_enriches_posts_with_sanitized_html_excerpt_cover_and_etag() {
+    let (app, _storage) = TestApp::with_server_storage().await;
+    let token = register_token(&app, EMAIL, PASSWORD).await;
+    let blog_id = create_blog(&app, &token, "Rich Blog", "rich").await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let media = upload_media_fixture(&app, &token, &blog_id).await;
+    let media_url = media["public_url"].as_str().unwrap().to_owned();
+
+    let post_id = create_post(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "slug": "hello",
+            "title": "Hello World",
+            "content_markdown": format!(
+                "# Intro\n\nWelcome **reader** <script>alert(1)</script> [docs](https://statesu.com).\n\n![Hero]({media_url}){{width=640}}"
+            ),
+            "status": "published"
+        }),
+    )
+    .await
+    .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Single post always ships content_html, excerpt, cover_image, and ETag.
+    let single = app
+        .send(common::empty(Method::GET, "/public/blogs/rich/posts/hello"))
+        .await;
+    assert_eq!(single.status, StatusCode::OK, "{}", single.text());
+    let etag = single.header("etag").expect("post etag").to_owned();
+    assert_eq!(
+        single.header("cache-control"),
+        Some("public, max-age=60, stale-while-revalidate=300")
+    );
+    let body = single.json();
+    let html = body["content_html"].as_str().expect("content_html");
+    assert!(html.contains("<strong>reader</strong>"));
+    assert!(html.contains("width=\"640\""));
+    assert!(html.contains("w640.png 640w"));
+    assert!(html.contains("rel=\"noopener noreferrer\""));
+    assert!(!html.contains("<script"));
+    assert_eq!(body["excerpt"], "Welcome reader docs.");
+    assert_eq!(body["cover_image"], media_url);
+
+    // If-None-Match returns 304 until the post changes.
+    let cached = app
+        .send(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/public/blogs/rich/posts/hello")
+                .header("if-none-match", &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(cached.status, StatusCode::NOT_MODIFIED);
+    assert!(cached.body.is_empty());
+
+    // Default list omits content_html to stay lean, but includes excerpt & cover_image.
+    let list = app
+        .send(common::empty(Method::GET, "/public/blogs/rich/posts"))
+        .await;
+    assert_eq!(list.status, StatusCode::OK);
+    let list_item = &list.json()["items"][0];
+    assert!(list_item.get("content_html").is_none());
+    assert_eq!(list_item["excerpt"], "Welcome reader docs.");
+    assert_eq!(list_item["cover_image"], media_url);
+
+    // ?include=html opts in to rendered HTML on listings.
+    let list_html = app
+        .send(common::empty(
+            Method::GET,
+            "/public/blogs/rich/posts?include=html",
+        ))
+        .await;
+    assert_eq!(list_html.status, StatusCode::OK);
+    assert!(
+        list_html.json()["items"][0]["content_html"]
+            .as_str()
+            .is_some_and(|h| h.contains("<strong>reader</strong>"))
+    );
+
+    // Editing the post invalidates the ETag even without advancing the clock.
+    patch_post(
+        &app,
+        &token,
+        &blog_id,
+        &post_id,
+        json!({ "content_markdown": "Updated paragraph." }),
+    )
+    .await
+    .status_check(StatusCode::OK);
+
+    let refreshed = app
+        .send(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/public/blogs/rich/posts/hello")
+                .header("if-none-match", &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(refreshed.status, StatusCode::OK);
+    assert_ne!(refreshed.header("etag"), Some(etag.as_str()));
+    assert_eq!(refreshed.json()["excerpt"], "Updated paragraph.");
+    assert!(refreshed.json().get("cover_image").is_none());
+}
+
+#[tokio::test]
+async fn ssr_pages_serve_index_posts_sitemap_404s_and_strict_security_headers() {
+    let (app, _storage) = TestApp::with_server_storage().await;
+    let token = register_token(&app, EMAIL, PASSWORD).await;
+    let blog_id = create_blog(&app, &token, "Personal Blog", "burakselcuk")
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let media = upload_media_fixture(&app, &token, &blog_id).await;
+    let media_url = media["public_url"].as_str().unwrap().to_owned();
+
+    // Unconfigured blogs return 404 on the SSR pages surface.
+    let disabled = app
+        .send(common::empty(
+            Method::GET,
+            "/public/blogs/burakselcuk/pages/blog",
+        ))
+        .await;
+    assert_eq!(disabled.status, StatusCode::NOT_FOUND);
+
+    // Save appearance + root-slug page settings (mirroring a personal site).
+    common::set_appearance(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "embed_appearance": {
+                "version": 1,
+                "colors": { "text": "#111111", "link": "#0f766e" },
+                "layout": { "max_width": 680 }
+            }
+        }),
+    )
+    .await
+    .status_check(StatusCode::OK);
+
+    common::set_pages(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "page_settings": {
+                "version": 1,
+                "site_origin": "https://burakselcuk.me",
+                "base_path": "/",
+                "index_path": "/blog",
+                "excluded_slugs": ["about", "notes"],
+                "lang": "tr",
+                "title": "Burak Selçuk",
+                "description": "Yazılar ve notlar.",
+                "nav_links": [
+                    { "label": "Ana Sayfa", "href": "/" },
+                    { "label": "Hakkımda", "href": "/about" }
+                ],
+                "stylesheet_url": "/assets/blog.css",
+                "author_name": "Burak Selçuk",
+                "author_url": "/about"
+            }
+        }),
+    )
+    .await
+    .status_check(StatusCode::OK);
+
+    create_post(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "slug": "statesu",
+            "title": "Statesu & SSR </script><script>alert(1)</script>",
+            "content_markdown": format!(
+                "Merhaba **dünya** <script>alert(2)</script>.\n\n![Kapak]({media_url}){{width=640}}"
+            ),
+            "status": "published"
+        }),
+    )
+    .await
+    .status_check(StatusCode::CREATED);
+    create_post(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "slug": "about",
+            "title": "Should Be Excluded",
+            "content_markdown": "Hidden by excluded_slugs",
+            "status": "published"
+        }),
+    )
+    .await
+    .status_check(StatusCode::CREATED);
+    create_post(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "slug": "secret-draft",
+            "title": "Draft",
+            "content_markdown": "Not published",
+            "status": "draft"
+        }),
+    )
+    .await
+    .status_check(StatusCode::CREATED);
+
+    // Blog index renders published non-excluded posts with strict CSP & no CORS.
+    let index = app
+        .send(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/public/blogs/burakselcuk/pages/blog")
+                .header("host", "evil.attacker.example")
+                .header("x-forwarded-host", "evil.attacker.example")
+                .header("origin", "https://burakselcuk.me")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(index.status, StatusCode::OK, "{}", index.text());
+    assert_eq!(
+        index.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(index.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(
+        index.header("referrer-policy"),
+        Some("strict-origin-when-cross-origin")
+    );
+    assert!(index.header("access-control-allow-origin").is_none());
+    let csp = index.header("content-security-policy").expect("ssr csp");
+    assert!(csp.contains("default-src 'none'"));
+    assert!(csp.contains("style-src 'unsafe-inline' https://burakselcuk.me"));
+    assert!(!csp.contains("script-src"));
+    let index_html = index.text();
+    assert!(index_html.contains("<html lang=\"tr\">"));
+    assert!(index_html.contains("href=\"https://burakselcuk.me/blog\""));
+    assert!(!index_html.contains("evil.attacker.example"));
+    assert!(index_html.contains("href=\"/statesu\""));
+    assert!(!index_html.contains("Should Be Excluded"));
+    assert!(!index_html.contains("secret-draft"));
+    // Appearance CSS comes before customer stylesheet override.
+    let style_pos = index_html
+        .find("--statesu-internal-link: #0f766e;")
+        .unwrap();
+    let link_pos = index_html
+        .find("<link rel=\"stylesheet\" href=\"https://burakselcuk.me/assets/blog.css\">")
+        .unwrap();
+    assert!(style_pos < link_pos);
+
+    // Single post page: SEO tags, JSON-LD, sanitized HTML, Host immunity, ETag/304.
+    let post = app
+        .send(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/public/blogs/burakselcuk/pages/statesu")
+                .header("host", "poison.example")
+                .header("x-forwarded-host", "poison.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(post.status, StatusCode::OK, "{}", post.text());
+    let post_etag = post.header("etag").expect("post etag").to_owned();
+    let post_html = post.text();
+    assert!(post_html.contains("<link rel=\"canonical\" href=\"https://burakselcuk.me/statesu\">"));
+    assert!(post_html.contains("property=\"og:type\" content=\"article\""));
+    assert!(post_html.contains(&format!("property=\"og:image\" content=\"{media_url}\"")));
+    assert!(post_html.contains("application/ld+json"));
+    assert!(post_html.contains("\"@type\":\"BlogPosting\""));
+    assert!(post_html.contains("<strong>dünya</strong>"));
+    assert!(post_html.contains("width=\"640\""));
+    assert!(!post_html.contains("<script>alert(1)"));
+    assert!(!post_html.contains("<script>alert(2)"));
+    assert!(!post_html.contains("poison.example"));
+
+    // Conditional GET returns 304; HEAD returns 200 with empty body.
+    let not_mod = app
+        .send(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/public/blogs/burakselcuk/pages/statesu")
+                .header("if-none-match", &post_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(not_mod.status, StatusCode::NOT_MODIFIED);
+    assert!(not_mod.body.is_empty());
+
+    let head = app
+        .send(common::empty(
+            Method::HEAD,
+            "/public/blogs/burakselcuk/pages/statesu",
+        ))
+        .await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert!(head.body.is_empty());
+    assert_eq!(head.header("etag"), Some(post_etag.as_str()));
+
+    // Sitemap lists index + published post, excludes excluded_slugs & drafts.
+    let sitemap = app
+        .send(common::empty(
+            Method::GET,
+            "/public/blogs/burakselcuk/pages/blog/sitemap.xml",
+        ))
+        .await;
+    assert_eq!(sitemap.status, StatusCode::OK, "{}", sitemap.text());
+    assert_eq!(
+        sitemap.header("content-type"),
+        Some("application/xml; charset=utf-8")
+    );
+    let xml = sitemap.text();
+    assert!(xml.contains("<loc>https://burakselcuk.me/blog</loc>"));
+    assert!(xml.contains("<loc>https://burakselcuk.me/statesu</loc>"));
+    assert!(!xml.contains("/about</loc>"));
+    assert!(!xml.contains("/secret-draft</loc>"));
+
+    // Excluded slugs, drafts, and unknown paths return 404.
+    for missing in [
+        "/public/blogs/burakselcuk/pages/about",
+        "/public/blogs/burakselcuk/pages/secret-draft",
+        "/public/blogs/burakselcuk/pages/nonexistent",
+        "/public/blogs/burakselcuk/pages",
+    ] {
+        let resp = app.send(common::empty(Method::GET, missing)).await;
+        assert_eq!(resp.status, StatusCode::NOT_FOUND, "{missing}");
+        assert_eq!(
+            resp.header("content-type"),
+            Some("text/html; charset=utf-8")
+        );
+    }
+
+    // Traversal / double slashes return 400; POST returns 405.
+    let bad = app
+        .send(common::empty(
+            Method::GET,
+            "/public/blogs/burakselcuk/pages/blog//statesu",
+        ))
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+
+    let method_not_allowed = app
+        .send(common::empty(
+            Method::POST,
+            "/public/blogs/burakselcuk/pages/blog",
+        ))
+        .await;
+    assert_eq!(method_not_allowed.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    // OPTIONS preflights on SSR pages must return 405 (GET/HEAD only) regardless
+    // of Access-Control-Request-Method (GET, POST, DELETE, etc.) and emit no CORS.
+    for req_method in ["GET", "POST", "PUT", "DELETE"] {
+        let req = axum::http::Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/public/blogs/burakselcuk/pages/blog")
+            .header(axum::http::header::ORIGIN, "https://burakselcuk.me")
+            .header(
+                axum::http::header::ACCESS_CONTROL_REQUEST_METHOD,
+                req_method,
+            )
+            .body(Body::empty())
+            .unwrap();
+        let ssr_preflight = app.send(req).await;
+        assert_eq!(
+            ssr_preflight.status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "preflight for {req_method}"
+        );
+        assert!(
+            ssr_preflight
+                .header("allow")
+                .is_some_and(|allow| allow.contains("GET") && allow.contains("HEAD")),
+            "missing Allow header for {req_method}"
+        );
+        assert_eq!(
+            ssr_preflight.header("access-control-allow-origin"),
+            None,
+            "unexpected CORS header on SSR preflight for {req_method}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ssr_pages_handle_root_index_split_non_root_index_and_excluded_sitemap_etag() {
+    let app = TestApp::new().await;
+    let token = register_token(&app, EMAIL, PASSWORD).await;
+    let blog_id = create_blog(&app, &token, "Root & Split", "layouts")
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Malformed IPv6 origin with trailing garbage must be rejected at write time.
+    let bad_origin = common::set_pages(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "page_settings": {
+                "version": 1,
+                "site_origin": "https://[::1];script-src'unsafe-inline'",
+                "stylesheet_url": "/site.css"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bad_origin.status, StatusCode::BAD_REQUEST);
+
+    let visible_id = create_post(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "slug": "hello",
+            "title": "Hello",
+            "content_markdown": "Visible post",
+            "status": "published"
+        }),
+    )
+    .await
+    .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = visible_id;
+
+    let shadowed_id = create_post(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "slug": "news",
+            "title": "Shadowed Post",
+            "content_markdown": "Should be shadowed by /posts/news index",
+            "status": "published"
+        }),
+    )
+    .await
+    .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Case 1: Both base_path and index_path are "/" — both /pages and /pages/ work.
+    common::set_pages(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "page_settings": {
+                "version": 1,
+                "site_origin": "https://root.example",
+                "base_path": "/",
+                "index_path": "/",
+                "excluded_slugs": ["news"]
+            }
+        }),
+    )
+    .await
+    .status_check(StatusCode::OK);
+
+    for index_uri in [
+        "/public/blogs/layouts/pages",
+        "/public/blogs/layouts/pages/",
+    ] {
+        let resp = app.send(common::empty(Method::GET, index_uri)).await;
+        assert_eq!(resp.status, StatusCode::OK, "{index_uri}");
+        assert!(resp.text().contains("href=\"/hello\""));
+    }
+
+    // Sitemap ETag and XML stay unchanged when an excluded post is edited on a later day.
+    let sitemap_before = app
+        .send(common::empty(
+            Method::GET,
+            "/public/blogs/layouts/pages/sitemap.xml",
+        ))
+        .await;
+    assert_eq!(sitemap_before.status, StatusCode::OK);
+    let etag_before = sitemap_before.header("etag").unwrap().to_owned();
+    let xml_before = sitemap_before.text();
+
+    app.clock.advance(86_400 * 5);
+    patch_post(
+        &app,
+        &token,
+        &blog_id,
+        &shadowed_id,
+        json!({ "content_markdown": "Edited excluded post much later" }),
+    )
+    .await
+    .status_check(StatusCode::OK);
+
+    let sitemap_after = app
+        .send(common::empty(
+            Method::GET,
+            "/public/blogs/layouts/pages/sitemap.xml",
+        ))
+        .await;
+    assert_eq!(sitemap_after.status, StatusCode::OK);
+    assert_eq!(sitemap_after.header("etag"), Some(etag_before.as_str()));
+    assert_eq!(sitemap_after.text(), xml_before);
+
+    // Case 2: Non-root index shadowing a post under base_path (/posts + /posts/news).
+    common::set_pages(
+        &app,
+        &token,
+        &blog_id,
+        json!({
+            "page_settings": {
+                "version": 1,
+                "site_origin": "https://split.example",
+                "base_path": "/posts",
+                "index_path": "/posts/news"
+            }
+        }),
+    )
+    .await
+    .status_check(StatusCode::OK);
+
+    let split_index = app
+        .send(common::empty(
+            Method::GET,
+            "/public/blogs/layouts/pages/posts/news",
+        ))
+        .await;
+    assert_eq!(split_index.status, StatusCode::OK);
+    let split_html = split_index.text();
+    assert!(split_html.contains("href=\"/posts/hello\""));
+    assert!(!split_html.contains("Shadowed Post"));
+
+    let split_sitemap = app
+        .send(common::empty(
+            Method::GET,
+            "/public/blogs/layouts/pages/posts/news/sitemap.xml",
+        ))
+        .await;
+    assert_eq!(split_sitemap.status, StatusCode::OK);
+    let split_xml = split_sitemap.text();
+    assert!(split_xml.contains("<loc>https://split.example/posts/news</loc>"));
+    assert!(split_xml.contains("<loc>https://split.example/posts/hello</loc>"));
+    // Shadowed post must not appear as a duplicate post URL.
+    assert_eq!(
+        split_xml
+            .matches("<loc>https://split.example/posts/news</loc>")
+            .count(),
+        1
     );
 }

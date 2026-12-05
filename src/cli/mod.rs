@@ -108,6 +108,9 @@ pub enum BlogCommand {
     /// Read, replace or reset the blog's shared embed styling (Markdown is unchanged).
     #[command(subcommand)]
     Appearance(AppearanceCommand),
+    /// Read, replace or clear proxy-ready SSR page settings.
+    #[command(subcommand)]
+    Pages(PagesCommand),
     /// List your blogs.
     List,
     /// Create a blog.
@@ -122,6 +125,23 @@ pub enum BlogCommand {
     Use {
         /// Slug of the blog to select.
         slug: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PagesCommand {
+    /// Print the saved SSR page settings JSON (null means SSR pages are disabled).
+    Show,
+    /// Replace SSR page settings with a versioned JSON document.
+    Set {
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Clear saved SSR page settings and disable the SSR pages endpoint.
+    Clear {
+        /// Skip the confirmation prompt.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -458,6 +478,57 @@ async fn logout(server: Option<&str>) -> Result<(), CliError> {
 async fn blog_command(shared: &Shared, command: BlogCommand) -> Result<(), CliError> {
     let authed = Authed::new(shared).await?;
     match command {
+        BlogCommand::Pages(command) => {
+            let blog_id = authed.blog_id().await?;
+            match command {
+                PagesCommand::Show => {
+                    let blogs = authed.api.blogs(&authed.pat).await?;
+                    let blog = blogs
+                        .iter()
+                        .find(|blog| blog.id == blog_id)
+                        .ok_or_else(|| CliError::usage("blog not found"))?;
+                    return print_json(&blog.page_settings);
+                }
+                PagesCommand::Set { file } => {
+                    let raw = std::fs::read_to_string(file).map_err(CliError::Io)?;
+                    let mut settings: crate::blog::pages::PageSettings = serde_json::from_str(&raw)
+                        .map_err(|_| {
+                            CliError::usage(
+                                "invalid page settings JSON: expected a version 1 page_settings document",
+                            )
+                        })?;
+                    settings.validate().map_err(|_| {
+                        CliError::usage(
+                            "invalid page settings: check version, site_origin, paths, lang and URLs",
+                        )
+                    })?;
+                    let blog = authed
+                        .api
+                        .set_page_settings(&authed.pat, &blog_id, Some(&settings))
+                        .await?;
+                    return print_json(&blog.page_settings);
+                }
+                PagesCommand::Clear { yes } => {
+                    if !yes {
+                        if !std::io::stdin().is_terminal() {
+                            return Err(CliError::usage(
+                                "clear requires --yes outside an interactive terminal",
+                            ));
+                        }
+                        if !prompt("Disable SSR pages for this blog? Type 'yes' to confirm: ")?
+                            .eq_ignore_ascii_case("yes")
+                        {
+                            return Ok(());
+                        }
+                    }
+                    let blog = authed
+                        .api
+                        .set_page_settings(&authed.pat, &blog_id, None)
+                        .await?;
+                    return print_json(&blog.page_settings);
+                }
+            }
+        }
         BlogCommand::Appearance(command) => {
             let blog_id = authed.blog_id().await?;
             match command {

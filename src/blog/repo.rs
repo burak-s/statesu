@@ -47,7 +47,7 @@ impl BlogRepository {
 
     pub async fn find_by_slug(&self, slug: &str) -> Result<Option<BlogRow>, Error> {
         sqlx::query_as::<_, RawBlogRow>(
-            "SELECT id, owner_id, name, slug, domain, embed_appearance, created_at, updated_at \
+            "SELECT id, owner_id, name, slug, domain, embed_appearance, page_settings, created_at, updated_at \
              FROM blogs WHERE slug = ? \
              AND NOT EXISTS (SELECT 1 FROM account_deletions d WHERE d.owner_id = blogs.owner_id)",
         )
@@ -75,7 +75,7 @@ impl BlogRepository {
         id: &uuid::Uuid,
     ) -> Result<Option<BlogRow>, Error> {
         sqlx::query_as::<_, RawBlogRow>(
-            "SELECT id, owner_id, name, slug, domain, embed_appearance, created_at, updated_at \
+            "SELECT id, owner_id, name, slug, domain, embed_appearance, page_settings, created_at, updated_at \
              FROM blogs WHERE id = ? AND owner_id = ?",
         )
         .bind(id.to_string())
@@ -89,7 +89,7 @@ impl BlogRepository {
 
     pub async fn list_for_owner(&self, owner_id: &uuid::Uuid) -> Result<Vec<BlogRow>, Error> {
         let rows = sqlx::query_as::<_, RawBlogRow>(
-            "SELECT id, owner_id, name, slug, domain, embed_appearance, created_at, updated_at \
+            "SELECT id, owner_id, name, slug, domain, embed_appearance, page_settings, created_at, updated_at \
              FROM blogs WHERE owner_id = ? ORDER BY created_at DESC, id DESC",
         )
         .bind(owner_id.to_string())
@@ -164,6 +164,32 @@ impl BlogRepository {
         .execute(&self.pool)
         .await
         .map_err(|_| failed("blog appearance update"))?;
+        if result.rows_affected() != 1 {
+            return Err(Error::BlogNotFound);
+        }
+        Ok(())
+    }
+
+    /// Replaces the saved SSR page settings (JSON) or clears them; ownership
+    /// is part of the SQL predicate like every other blog mutation.
+    pub async fn update_page_settings(
+        &self,
+        id: &uuid::Uuid,
+        owner_id: &uuid::Uuid,
+        page_settings: Option<&str>,
+        updated_at: i64,
+    ) -> Result<(), Error> {
+        let result = sqlx::query(
+            "UPDATE blogs SET page_settings = ?, updated_at = ? \
+             WHERE id = ? AND owner_id = ?",
+        )
+        .bind(page_settings)
+        .bind(updated_at)
+        .bind(id.to_string())
+        .bind(owner_id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(|_| failed("blog page settings update"))?;
         if result.rows_affected() != 1 {
             return Err(Error::BlogNotFound);
         }

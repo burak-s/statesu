@@ -118,6 +118,74 @@ test('site languages switch in place and persist across navigation and reloads',
 	await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
 });
 
+test('the integration guide switches language without changing links or code', async ({ page }) => {
+	await page.goto(`${API}/docs/integration`);
+	const picker = page.locator('#statesu-language');
+	const guide = page.locator('main > div[lang]');
+	const title = guide.getByRole('heading', { level: 1 });
+	await expect(title).toHaveText('How to add a blog to your existing website');
+
+	for (const [locale, heading, security, codeLabel] of [
+		['tr', 'Mevcut web sitenize nasıl blog eklersiniz?', 'Güvenlik ve HTML oluşturma', 'Kod örneği'],
+		['de', 'So fügen Sie Ihrer bestehenden Website einen Blog hinzu', 'Sicherheit und Rendering', 'Codebeispiel'],
+		['it', 'Come aggiungere un blog al tuo sito esistente', 'Sicurezza e rendering', 'Esempio di codice'],
+		['fr', 'Ajouter un blog à votre site existant', 'Sécurité et rendu', 'Exemple de code']
+	]) {
+		await picker.selectOption(locale);
+		await expect(guide).toHaveAttribute('lang', locale);
+		await expect(title).toHaveText(heading);
+		await expect(page).toHaveTitle(`${heading} | Statesu`);
+		await expect(guide.getByRole('heading', { name: security })).toBeVisible();
+		await expect(guide.getByRole('link', { name: /content_html/ })).toHaveAttribute('href', '#ssr-frameworks');
+		await expect(guide.locator('#ssr-frameworks p code').filter({ hasText: 'GET /public/blogs/{blog}/posts/{slug}' })).toBeVisible();
+		await expect(guide.getByRole('region', { name: codeLabel }).filter({ hasText: 'data-base-path="/blog"' })).toBeVisible();
+		await expect(guide).not.toContainText('integration.');
+		await expect(page.locator('main > p')).toHaveCount(0);
+	}
+
+	await page.reload();
+	await expect(title).toHaveText('Ajouter un blog à votre site existant');
+	await page.getByRole('link', { name: 'CLI', exact: true }).click();
+	await expect(guide).toHaveAttribute('lang', 'fr');
+	await expect(title).toHaveText('Publier du Markdown depuis votre terminal');
+	await expect(page.locator('main > p')).toHaveCount(0);
+});
+
+test('CLI and API guides translate their prose and preserve commands and endpoints', async ({ page }) => {
+	await page.goto(`${API}/docs/cli`);
+	const picker = page.locator('#statesu-language');
+	const guide = page.locator('main > div[lang]');
+	const title = guide.getByRole('heading', { level: 1 });
+	const nav = page.locator('header nav');
+	await expect(title).toHaveText('Publish Markdown from your terminal');
+
+	for (const [locale, cliTitle, schedule, apiTitle, listBlogs, codeLabel] of [
+		['tr', 'Terminalden Markdown yayımlayın', 'Taslağı zamanlayın', 'Markdown blog API başvurusu', 'Bloglarınızı listeleyin.', 'Kod örneği'],
+		['de', 'Markdown im Terminal veröffentlichen', 'Entwurf einplanen', 'API-Referenz für Markdown-Blogs', 'Eigene Blogs auflisten.', 'Codebeispiel'],
+		['fr', 'Publier du Markdown depuis votre terminal', 'Programmer un brouillon', 'Référence de l’API de blog Markdown', 'Lister vos blogs.', 'Exemple de code'],
+		['it', 'Pubblica Markdown dal terminale', 'Programma una bozza', 'Riferimento API per blog Markdown', 'Elenca i tuoi blog.', 'Esempio di codice']
+	]) {
+		await picker.selectOption(locale);
+		await expect(guide).toHaveAttribute('lang', locale);
+		await expect(title).toHaveText(cliTitle);
+		await expect(page).toHaveTitle(`${cliTitle} | Statesu`);
+		await expect(guide.getByRole('heading', { name: schedule })).toBeVisible();
+		await expect(guide.getByRole('region', { name: codeLabel }).filter({ hasText: 'cargo build --release --locked --bin stscli' })).toBeVisible();
+		await expect(guide).not.toContainText('cli.appearance');
+
+		await nav.getByRole('link', { name: 'API', exact: true }).click();
+		await expect(guide).toHaveAttribute('lang', locale);
+		await expect(title).toHaveText(apiTitle);
+		await expect(page).toHaveTitle(`${apiTitle} | Statesu`);
+		const blogsRow = guide.getByRole('row').filter({ has: page.getByRole('cell', { name: 'GET /blogs', exact: true }) });
+		await expect(blogsRow.getByRole('cell', { name: listBlogs, exact: true })).toBeVisible();
+		await expect(guide.locator('p code').filter({ hasText: '{"scheduled_at":null}' })).toBeVisible();
+		await expect(guide).not.toContainText('api.publicFields');
+		await expect(page.locator('main > p')).toHaveCount(0);
+		await nav.getByRole('link', { name: 'CLI', exact: true }).click();
+	}
+});
+
 test.describe('supported browser language', () => {
 	test.use({ locale: 'de-CH' });
 
@@ -1149,4 +1217,83 @@ test('network failure is safe and the production deadline cancels a stalled brow
 	await expect(page.getByRole('alert')).toContainText('did not answer in time', { timeout: 15_000 });
 	expect((await cancelled).failure().errorText).toContain('ERR_ABORTED');
 	await expect(page.locator('.statesu-title')).toHaveCount(0);
+});
+
+test('SSR image width pins render at the pinned width in Chromium and respect appearance overrides', async ({ page, request, account }) => {
+	const wideSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160"><rect width="320" height="160" fill="#2563eb"/></svg>';
+	await page.route('https://img.example/wide.svg', (route) =>
+		route.fulfill({ status: 200, contentType: 'image/svg+xml', body: wideSvg })
+	);
+
+	await json(await request.put(`${API}/blogs/${account.blog.id}/pages`, {
+		headers: account.headers,
+		data: {
+			page_settings: {
+				version: 1,
+				site_origin: 'https://customer.example',
+				base_path: '/blog'
+			}
+		}
+	}));
+	await createPost(request, account, 'pinned-img', {
+		status: 'published',
+		content_markdown: '![Pinned](https://img.example/wide.svg){width=64}\n\n![Unpinned](https://img.example/wide.svg)'
+	});
+
+	const pageUrl = `${API}/public/blogs/${account.blog.slug}/pages/blog/pinned-img`;
+	await page.goto(pageUrl);
+
+	const pinned = page.locator('.statesu-body img[alt="Pinned"]');
+	const unpinned = page.locator('.statesu-body img[alt="Unpinned"]');
+	await expect(pinned).toBeVisible();
+	await expect(unpinned).toBeVisible();
+
+	const defaultMetrics = await page.evaluate(() => {
+		const p = document.querySelector('.statesu-body img[alt="Pinned"]');
+		const u = document.querySelector('.statesu-body img[alt="Unpinned"]');
+		return {
+			pinnedNatural: p.naturalWidth,
+			pinnedWidth: Math.round(p.getBoundingClientRect().width),
+			unpinnedWidth: Math.round(u.getBoundingClientRect().width)
+		};
+	});
+	expect(defaultMetrics.pinnedNatural).toBe(320);
+	expect(defaultMetrics.pinnedWidth).toBe(64);
+	expect(defaultMetrics.unpinnedWidth).toBe(320);
+
+	// On a narrow viewport (240px), max-width: 100% still constrains unpinned 320px images.
+	await page.setViewportSize({ width: 240, height: 600 });
+	const narrowWidth = await unpinned.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+	expect(narrowWidth).toBeLessThanOrEqual(240);
+
+	// An explicit appearance image_width override applies across SSR images.
+	await page.setViewportSize({ width: 1000, height: 800 });
+	await json(await request.put(`${API}/blogs/${account.blog.id}/appearance`, {
+		headers: account.headers,
+		data: {
+			embed_appearance: {
+				version: 1,
+				markdown: { image_width: 50 }
+			}
+		}
+	}));
+	await page.reload();
+	const overrideWidth = await pinned.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+	expect(overrideWidth).toBeGreaterThan(200);
+});
+
+test('SSR page settings UI translates when switching dashboard language', async ({ page, account }) => {
+	await signIn(page, account);
+	await page.getByRole('button', { name: 'Settings for Browser blog', exact: true }).click();
+	const pagesSection = page.locator('#pages');
+	await expect(pagesSection.getByRole('heading', { name: 'SSR Pages (Reverse Proxy)' })).toBeVisible();
+
+	await page.locator('.content-header').getByRole('combobox', { name: 'Language' }).selectOption('tr');
+	await expect(pagesSection).toHaveAttribute('aria-label', 'SSR Sayfaları');
+	await expect(pagesSection.getByRole('heading', { name: 'SSR Sayfaları (Ters Vekil)' })).toBeVisible();
+	await expect(pagesSection.getByRole('button', { name: 'SSR sayfa ayarlarını kaydet' })).toBeVisible();
+
+	await page.locator('.content-header').getByRole('combobox', { name: 'Dil' }).selectOption('de');
+	await expect(pagesSection).toHaveAttribute('aria-label', 'SSR-Seiten');
+	await expect(pagesSection.getByRole('heading', { name: 'SSR-Seiten (Reverse-Proxy)' })).toBeVisible();
 });

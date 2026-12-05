@@ -17,6 +17,7 @@ use crate::http::static_files::fallback as docs_fallback;
 
 pub mod auth;
 pub mod blog;
+pub mod cache;
 pub mod client_ip;
 pub mod error;
 mod export;
@@ -111,6 +112,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/blogs/{blog_id}", patch(blog::update).delete(blog::delete))
         .route("/blogs/{blog_id}/origins", put(blog::set_origins))
         .route("/blogs/{blog_id}/appearance", put(blog::set_appearance))
+        .route("/blogs/{blog_id}/pages", put(blog::set_pages))
         .route(
             "/blogs/{blog_id}/appearance/variants",
             post(blog::create_variant).get(blog::list_variants),
@@ -149,6 +151,12 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/public/blogs/{blog_slug}/posts/{post_slug}",
             get(public::post),
+        )
+        .route("/public/blogs/{blog_slug}/pages", get(public::pages_root))
+        .route("/public/blogs/{blog_slug}/pages/", get(public::pages_root))
+        .route(
+            "/public/blogs/{blog_slug}/pages/{*path}",
+            get(public::pages_path),
         )
         // Onion order (outermost last): concurrency, guard, then request core.
         .layer(middleware::from_fn_with_state(state.clone(), request_core))
@@ -221,8 +229,12 @@ pub async fn request_guard(
     };
 
     // Preflight short-circuit: OPTIONS with Origin and an
-    // Access-Control-Request-Method is answered here.
-    if is_preflight && let Some(origin) = origin {
+    // Access-Control-Request-Method is answered here for API routes.
+    // SSR HTML pages are strictly GET/HEAD-only and fall through to 405.
+    if is_preflight
+        && class != RouteClass::PublicPages
+        && let Some(origin) = origin
+    {
         let mut response = StatusCode::NO_CONTENT.into_response();
         if class == RouteClass::PublicDelivery {
             apply_public_cors(public_origins, Some(&origin), &mut response, true);
@@ -263,7 +275,7 @@ pub async fn request_guard(
     };
     if class == RouteClass::PublicDelivery {
         apply_public_cors(public_origins, origin.as_ref(), &mut response, false);
-    } else {
+    } else if class != RouteClass::PublicPages {
         apply_cors(&state, origin.as_ref(), &mut response, false);
     }
     add_response_headers(&mut response, class, has_authorization);
@@ -339,8 +351,10 @@ fn limit_body(request: Request, limit: usize) -> Request {
 /// Route behavior classes decided from method + path before authentication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RouteClass {
-    /// Public delivery reads; CORS is scoped to the blog's recorded origins.
+    /// Public JSON delivery reads; CORS is scoped to the blog's recorded origins.
     PublicDelivery,
+    /// Proxy-ready SSR HTML & sitemap pages; no CORS headers, general quota.
+    PublicPages,
     /// register/login: CORS allowlist plus a tight quota.
     SensitiveAuth,
     /// Other auth routes and management writes: CORS allowlist, general quota.
@@ -348,6 +362,9 @@ enum RouteClass {
 }
 
 fn class_for_method(method: &Method, path: &str) -> RouteClass {
+    if is_public_pages_path(path) {
+        return RouteClass::PublicPages;
+    }
     let is_read = method == Method::GET || method == Method::HEAD;
     if is_read && path.starts_with("/public/") {
         RouteClass::PublicDelivery
@@ -431,6 +448,15 @@ fn public_blog_slug(path: &str) -> Option<&str> {
     segments.next()
 }
 
+/// True for `/public/blogs/{blog_slug}/pages` and `/public/blogs/{blog_slug}/pages/...`.
+fn is_public_pages_path(path: &str) -> bool {
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    segments.next() == Some("public")
+        && segments.next() == Some("blogs")
+        && segments.next().is_some()
+        && segments.next() == Some("pages")
+}
+
 /// Applies per-blog delivery CORS. Origins must match exactly; responses
 /// always advertise `Vary: Origin` so shared caches never reuse a decision
 /// made for another origin.
@@ -471,7 +497,8 @@ fn add_response_headers(response: &mut Response, class: RouteClass, has_authoriz
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    let auth_surface = class != RouteClass::PublicDelivery || has_authorization;
+    let auth_surface =
+        !matches!(class, RouteClass::PublicDelivery | RouteClass::PublicPages) || has_authorization;
     if auth_surface {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }

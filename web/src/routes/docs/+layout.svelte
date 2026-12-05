@@ -19,8 +19,7 @@
 </header>
 
 <main>
-	{#if language.locale !== 'en'}<p>{t('The documentation is currently available in English.')}</p>{/if}
-	<div lang="en">{@render children()}</div>
+	<div lang={language.locale}>{@render children()}</div>
 </main>
 
 <footer>

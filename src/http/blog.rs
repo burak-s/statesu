@@ -4,7 +4,8 @@ use axum::http::StatusCode;
 
 use crate::blog::service::{
     AppearanceVariantResponse, BlogResponse, CreateBlogRequest, CreateVariantRequest,
-    OriginsResponse, ReplaceAppearanceRequest, ReplaceOriginsRequest, UpdateBlogRequest,
+    OriginsResponse, ReplaceAppearanceRequest, ReplaceOriginsRequest, ReplacePageSettingsRequest,
+    UpdateBlogRequest,
 };
 use crate::error::Error;
 use crate::http::AppState;
@@ -60,6 +61,20 @@ pub async fn set_appearance(
 ) -> Result<Json<BlogResponse>, Error> {
     Ok(Json(
         state.blogs.set_appearance(user.id, &blog_id, &body).await?,
+    ))
+}
+
+pub async fn set_pages(
+    State(state): State<AppState>,
+    AuthedWriter(user): AuthedWriter,
+    Path(blog_id): Path<String>,
+    StrictJson(body): StrictJson<ReplacePageSettingsRequest>,
+) -> Result<Json<BlogResponse>, Error> {
+    Ok(Json(
+        state
+            .blogs
+            .set_page_settings(user.id, &blog_id, &body)
+            .await?,
     ))
 }
 

@@ -1,4 +1,5 @@
 pub mod appearance;
+pub mod pages;
 pub mod repo;
 pub mod service;
 
@@ -18,6 +19,9 @@ pub struct BlogRow {
     /// Raw saved embed appearance JSON (validated at write time);
     /// `None` means "use the built-in appearance".
     pub embed_appearance: Option<String>,
+    /// Raw saved SSR page settings JSON (validated at write time);
+    /// `None` disables the proxy-ready SSR pages endpoint.
+    pub page_settings: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -31,6 +35,7 @@ pub struct RawBlogRow {
     slug: String,
     domain: Option<String>,
     embed_appearance: Option<String>,
+    page_settings: Option<String>,
     created_at: i64,
     updated_at: i64,
 }
@@ -44,6 +49,7 @@ impl RawBlogRow {
             slug: self.slug,
             domain: self.domain,
             embed_appearance: self.embed_appearance,
+            page_settings: self.page_settings,
             created_at: self.created_at,
             updated_at: self.updated_at,
         })

@@ -2,9 +2,9 @@
 	/**
 	 * Terminal display for documentation examples: static `code` or a
 	 * `variants` tab set keyed by client name.
-	 * @type {{ code?: string, variants?: Record<string, string>, language?: string }}
+	 * @type {{ code?: string, variants?: Record<string, string>, language?: string, exampleLabel?: string }}
 	 */
-	let { code = '', variants = undefined, language = 'bash' } = $props();
+	let { code = '', variants = undefined, language = 'bash', exampleLabel } = $props();
 	const id = $props.id();
 	let selected = $state('curl');
 	const tools = $derived(Object.keys(variants ?? {}));
@@ -51,13 +51,13 @@
 				{/each}
 			</div>
 		{:else}
-			<span>{language === 'json' ? 'JSON response' : 'Terminal'}</span>
+			<span>{exampleLabel ?? (language === 'json' ? 'JSON response' : 'Terminal')}</span>
 		{/if}
 		<span>{language}</span>
 	</div>
 	<!-- Keyboard focus lets readers scroll long commands without a mouse. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<pre id={`${id}-panel`} tabindex="0" role={variants ? 'tabpanel' : 'region'} aria-labelledby={variants ? `${id}-${active}` : undefined} aria-label={variants ? undefined : language === 'json' ? 'JSON response example' : 'Terminal command example'}><code>{#each tokens as token}<span class={token.kind}>{token.text}</span>{/each}</code></pre>
+	<pre id={`${id}-panel`} tabindex="0" role={variants ? 'tabpanel' : 'region'} aria-labelledby={variants ? `${id}-${active}` : undefined} aria-label={variants ? undefined : (exampleLabel ?? (language === 'json' ? 'JSON response example' : 'Terminal command example'))}><code>{#each tokens as token}<span class={token.kind}>{token.text}</span>{/each}</code></pre>
 </div>
 
 <style>

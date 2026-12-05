@@ -23,4 +23,5 @@ pub mod mail;
 pub mod media;
 pub mod pagination;
 pub mod post;
+pub mod render;
 pub mod storage;

@@ -6,6 +6,7 @@
 	import { draftProblem, importDraftRows, readMarkdownDraft } from '#lib/markdown.js';
 	import Turnstile from '#lib/components/Turnstile.svelte';
 	import EmbedAppearance from '#lib/components/EmbedAppearance.svelte';
+	import PageSettings from '#lib/components/PageSettings.svelte';
 	import LanguageSelect from '#lib/components/LanguageSelect.svelte';
 	import Message from '#lib/components/Message.svelte';
 	import { useI18n } from '#lib/i18n/index.svelte.js';
@@ -890,6 +891,20 @@
 		return null;
 	}
 
+	async function savePageSettings(draft) {
+		if (!selectedBlogId) return 'No blog selected.';
+		const result = await request(`/blogs/${selectedBlogId}/pages`, {
+			method: 'PUT',
+			body: { page_settings: draft }
+		});
+		if (!result.ok) {
+			if (signedOut(result)) return result.error;
+			return result.error;
+		}
+		blogs = blogs.map((blog) => (blog.id === result.data.id ? result.data : blog));
+		return null;
+	}
+
 	function startDraftPost() {
 		editorError = editorNotice = '';
 		editor = { id: null, slug: '', title: '', content_markdown: '', status: 'draft', originalSchedule: null, schedule: false, localTime: '' };
@@ -1602,6 +1617,9 @@
 				</section>
 				<section class="panel" id="appearance" aria-label={t('Embed appearance')}>
 					<EmbedAppearance blog={selectedBlog} save={saveAppearance} />
+				</section>
+				<section class="panel" id="pages" aria-label={t('SSR Pages')}>
+					<PageSettings blog={selectedBlog} save={savePageSettings} />
 				</section>
 				{/if}
 			{:else if view === 'data'}

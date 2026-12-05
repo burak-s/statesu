@@ -4575,3 +4575,101 @@ async fn storage_connections_reject_personal_access_tokens() {
         .await;
     assert_eq!(create.status, StatusCode::FORBIDDEN, "{}", create.text());
 }
+
+#[tokio::test]
+async fn page_settings_round_trip_validation_ownership_and_export() {
+    let app = TestApp::new().await;
+    let owner = register_token(&app, common::EMAIL, common::PASSWORD).await;
+    let other = register_token(&app, "other-pages@example.com", common::PASSWORD).await;
+    let blog_id = create_blog(&app, &owner, "Notes", "notes").await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Unset by default (field omitted).
+    let initial = common::authed(&app, Method::GET, "/blogs", &owner)
+        .await
+        .json();
+    assert!(initial[0].get("page_settings").is_none());
+
+    // Valid configuration persists normalized values.
+    let saved = common::set_pages(
+        &app,
+        &owner,
+        &blog_id,
+        json!({
+            "page_settings": {
+                "version": 1,
+                "site_origin": "HTTPS://Example.COM",
+                "base_path": "/",
+                "index_path": "/blog/",
+                "excluded_slugs": ["notes", "about", "notes"],
+                "lang": "tr",
+                "title": "My Writing",
+                "description": "Short essays.",
+                "nav_links": [
+                    { "label": "Home", "href": "/" },
+                    { "label": "About", "href": "/about" }
+                ],
+                "stylesheet_url": "/assets/site.css",
+                "author_name": "Ada",
+                "author_url": "https://example.com/about"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    let ps = &saved.json()["page_settings"];
+    assert_eq!(ps["site_origin"], "https://example.com");
+    assert_eq!(ps["base_path"], "/");
+    assert_eq!(ps["index_path"], "/blog");
+    assert_eq!(ps["excluded_slugs"], json!(["about", "notes"]));
+    assert_eq!(ps["lang"], "tr");
+
+    // Foreign owner gets 404.
+    common::set_pages(&app, &other, &blog_id, json!({ "page_settings": null }))
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "blog not found");
+
+    // Omitting the field, unknown fields, and unsafe URLs/origins are rejected.
+    for invalid in [
+        json!({}),
+        json!({ "page_settings": { "version": 2, "site_origin": "https://example.com" } }),
+        json!({ "page_settings": { "version": 1, "site_origin": "http://example.com" } }),
+        json!({ "page_settings": { "version": 1, "site_origin": "https://example.com", "unknown": 1 } }),
+        json!({ "page_settings": { "version": 1, "site_origin": "https://example.com", "stylesheet_url": "javascript:alert(1)" } }),
+        json!({ "page_settings": { "version": 1, "site_origin": "https://example.com", "nav_links": [{ "label": "X", "href": "//evil.example" }] } }),
+    ] {
+        let resp = common::set_pages(&app, &owner, &blog_id, invalid).await;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.text());
+    }
+
+    // Account export includes page_settings inside blogs.json.
+    let (cookie, csrf) = common::login_session(&app, common::EMAIL, common::PASSWORD).await;
+    let export = app
+        .send(session_authorized(
+            json_request(
+                Method::POST,
+                "/auth/export/account",
+                json!({ "password": common::PASSWORD }),
+            ),
+            &cookie,
+            &csrf,
+        ))
+        .await;
+    assert_eq!(export.status, StatusCode::OK, "{}", export.text());
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(export.body)).expect("zip");
+    let mut blogs_json = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("blogs.json").unwrap(), &mut blogs_json)
+        .unwrap();
+    let exported_blogs: Value = serde_json::from_str(&blogs_json).unwrap();
+    assert_eq!(
+        exported_blogs[0]["page_settings"]["site_origin"],
+        "https://example.com"
+    );
+
+    // Explicit null clears page_settings cleanly.
+    let cleared = common::set_pages(&app, &owner, &blog_id, json!({ "page_settings": null })).await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.text());
+    assert!(cleared.json().get("page_settings").is_none());
+}
