@@ -29,6 +29,20 @@ into `index.html`, so documentation and default curl examples are readable witho
 JavaScript. Switching terminal tabs uses client-side JavaScript. Unknown
 paths, including the removed web-app pages, return 404.
 
+## Interface translations
+
+The prerendered site defaults to English. In the browser it uses the first
+supported preferred language unless the user has already saved a choice. The
+language picker loads Turkish, German, French or Italian on demand and saves
+manual choices in the current browser. Guide prose, standalone embeds, and
+published Markdown are not translated by this picker.
+
+Svelte components call `t` from `src/lib/i18n/index.svelte.js`. Add new messages
+with the same key in all five JSON catalogs in `src/lib/i18n/`. Use ICU arguments
+for counts and interpolated values, and `Message.svelte` for sentences that
+contain links or other Svelte markup. Vite compiles the catalogs during the web
+build; `npm test` checks catalog coverage and argument names.
+
 ## Browser tests
 
 Install the matching Playwright Chromium once, then run the real-browser suite:

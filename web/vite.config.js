@@ -1,3 +1,4 @@
+import { lingui } from '@lingui/vite-plugin';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { loadEnv, defineConfig } from 'vite';
@@ -17,6 +18,7 @@ const turnstileSiteKey = (mode) =>
 export default defineConfig(({ mode }) => ({
 	plugins: [
 		demoBlogDev(),
+		lingui({ failOnMissing: true, failOnCompileError: true }),
 		sveltekit({
 			compilerOptions: {
 				// Force runes mode for the project, except for libraries. Can be removed in svelte 6.
