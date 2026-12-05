@@ -21,9 +21,11 @@ const dashboard = readFileSync(new URL('../src/routes/dashboard/+page.svelte', i
 test('translation catalogs cover the same messages and keep ICU argument names', () => {
 	const readCatalog = (locale) => JSON.parse(readFileSync(new URL(`../src/lib/i18n/${locale}.json`, import.meta.url), 'utf8'));
 	const source = readCatalog('en');
-	const guide = readFileSync(new URL('../src/routes/docs/integration/+page.svelte', import.meta.url), 'utf8');
-	const guideKeys = [...new Set(guide.match(/\bintegration\.[a-zA-Z]+\b/g))].sort();
-	assert.deepEqual(guideKeys, Object.keys(source).filter((id) => id.startsWith('integration.')).sort());
+	for (const name of ['api', 'cli', 'integration']) {
+		const guide = readFileSync(new URL(`../src/routes/docs/${name}/+page.svelte`, import.meta.url), 'utf8');
+		const guideKeys = [...new Set(guide.match(new RegExp(`\\b${name}\\.[a-zA-Z0-9]+\\b`, 'g')))].sort();
+		assert.deepEqual(guideKeys, Object.keys(source).filter((id) => id.startsWith(`${name}.`)).sort());
+	}
 	const args = (message) => [...new Set([...message.matchAll(/\{(\w+)[,}]/g)].map((match) => match[1]))].sort();
 	for (const locale of ['tr', 'de', 'fr', 'it']) {
 		const catalog = readCatalog(locale);

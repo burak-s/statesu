@@ -51,7 +51,7 @@
 				{/each}
 			</div>
 		{:else}
-			<span>{language === 'json' ? 'JSON response' : 'Terminal'}</span>
+			<span>{exampleLabel ?? (language === 'json' ? 'JSON response' : 'Terminal')}</span>
 		{/if}
 		<span>{language}</span>
 	</div>

@@ -5,7 +5,7 @@
 	import { useI18n } from '#lib/i18n/index.svelte.js';
 
 	const { t } = useI18n();
-	const exampleLabel = $derived(t('integration.codeExample'));
+	const exampleLabel = $derived(t('Code example'));
 	const noRebuilds = $derived(t('integration.noRebuilds'));
 	const astroTitle = $derived(t('integration.astroTitle'));
 	const embedScript = '/embed/v2.js';

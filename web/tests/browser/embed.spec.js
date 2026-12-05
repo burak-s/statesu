@@ -146,8 +146,44 @@ test('the integration guide switches language without changing links or code', a
 	await page.reload();
 	await expect(title).toHaveText('Ajouter un blog à votre site existant');
 	await page.getByRole('link', { name: 'CLI', exact: true }).click();
-	await expect(page.locator('main > div')).toHaveAttribute('lang', 'en');
-	await expect(page.locator('main > p')).toHaveText('Cette page est actuellement disponible uniquement en anglais.');
+	await expect(guide).toHaveAttribute('lang', 'fr');
+	await expect(title).toHaveText('Publier du Markdown depuis votre terminal');
+	await expect(page.locator('main > p')).toHaveCount(0);
+});
+
+test('CLI and API guides translate their prose and preserve commands and endpoints', async ({ page }) => {
+	await page.goto(`${API}/docs/cli`);
+	const picker = page.locator('#statesu-language');
+	const guide = page.locator('main > div[lang]');
+	const title = guide.getByRole('heading', { level: 1 });
+	const nav = page.locator('header nav');
+	await expect(title).toHaveText('Publish Markdown from your terminal');
+
+	for (const [locale, cliTitle, schedule, apiTitle, listBlogs, codeLabel] of [
+		['tr', 'Terminalden Markdown yayımlayın', 'Taslağı zamanlayın', 'Markdown blog API başvurusu', 'Bloglarınızı listeleyin.', 'Kod örneği'],
+		['de', 'Markdown im Terminal veröffentlichen', 'Entwurf einplanen', 'API-Referenz für Markdown-Blogs', 'Eigene Blogs auflisten.', 'Codebeispiel'],
+		['fr', 'Publier du Markdown depuis votre terminal', 'Programmer un brouillon', 'Référence de l’API de blog Markdown', 'Lister vos blogs.', 'Exemple de code'],
+		['it', 'Pubblica Markdown dal terminale', 'Programma una bozza', 'Riferimento API per blog Markdown', 'Elenca i tuoi blog.', 'Esempio di codice']
+	]) {
+		await picker.selectOption(locale);
+		await expect(guide).toHaveAttribute('lang', locale);
+		await expect(title).toHaveText(cliTitle);
+		await expect(page).toHaveTitle(`${cliTitle} | Statesu`);
+		await expect(guide.getByRole('heading', { name: schedule })).toBeVisible();
+		await expect(guide.getByRole('region', { name: codeLabel }).filter({ hasText: 'cargo build --release --locked --bin stscli' })).toBeVisible();
+		await expect(guide).not.toContainText('cli.appearance');
+
+		await nav.getByRole('link', { name: 'API', exact: true }).click();
+		await expect(guide).toHaveAttribute('lang', locale);
+		await expect(title).toHaveText(apiTitle);
+		await expect(page).toHaveTitle(`${apiTitle} | Statesu`);
+		const blogsRow = guide.getByRole('row').filter({ has: page.getByRole('cell', { name: 'GET /blogs', exact: true }) });
+		await expect(blogsRow.getByRole('cell', { name: listBlogs, exact: true })).toBeVisible();
+		await expect(guide.locator('p code').filter({ hasText: '{"scheduled_at":null}' })).toBeVisible();
+		await expect(guide).not.toContainText('api.publicFields');
+		await expect(page.locator('main > p')).toHaveCount(0);
+		await nav.getByRole('link', { name: 'CLI', exact: true }).click();
+	}
 });
 
 test.describe('supported browser language', () => {

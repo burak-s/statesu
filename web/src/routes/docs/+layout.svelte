@@ -1,11 +1,9 @@
 <script>
-	import { page } from '$app/state';
 	import LanguageSelect from '#lib/components/LanguageSelect.svelte';
 	import { useI18n } from '#lib/i18n/index.svelte.js';
 	let { children } = $props();
 	const language = useI18n();
 	const { t } = language;
-	const localizedGuide = $derived(page.route.id === '/docs/integration');
 </script>
 
 <header class="header">
@@ -21,8 +19,7 @@
 </header>
 
 <main>
-	{#if !localizedGuide && language.locale !== 'en'}<p>{t('This page is currently available only in English.')}</p>{/if}
-	<div lang={localizedGuide ? language.locale : 'en'}>{@render children()}</div>
+	<div lang={language.locale}>{@render children()}</div>
 </main>
 
 <footer>
