@@ -1,0 +1,135 @@
+{
+  "media": [
+    {
+      "id": "01950000-0000-7000-8000-000000000001",
+      "source_url": "https://media.example/statesu/blogs/bb/media/source.webp",
+      "source_width": 1600,
+      "source_height": 900,
+      "mime": "image/webp",
+      "zoom_url": "https://media.example/statesu/blogs/bb/media/w1280.webp",
+      "variants": [
+        {
+          "label": "w640",
+          "url": "https://media.example/statesu/blogs/bb/media/w640.webp",
+          "width": 640,
+          "height": 360
+        },
+        {
+          "label": "w1280",
+          "url": "https://media.example/statesu/blogs/bb/media/w1280.webp",
+          "width": 1280,
+          "height": 720
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "gfm_formatting_tables_and_strikethrough",
+      "markdown": "# Heading\n\nParagraph with **bold**, *italic*, ~~struck~~, and `inline`.\n\n| Col A | Col B |\n| ----- | ----- |\n| 1     | 2     |\n",
+      "must_contain": ["<h1>Heading</h1>", "<strong>bold</strong>", "<em>italic</em>", "<del>struck</del>", "<code>inline</code>", "<table>", "<th>Col A</th>", "<td>2</td>"],
+      "must_not_contain": ["<script"]
+    },
+    {
+      "name": "safe_external_link_forces_target_and_rel",
+      "markdown": "Visit [Statesu](https://statesu.com/docs?ref=1).",
+      "must_contain": ["href=\"https://statesu.com/docs?ref=1\"", "target=\"_blank\"", "rel=\"noopener noreferrer\"", ">Statesu</a>"],
+      "must_not_contain": ["javascript:"]
+    },
+    {
+      "name": "trusted_media_without_width_uses_source_width_and_srcset",
+      "markdown": "![Sınıf fotoğrafı](https://media.example/statesu/blogs/bb/media/source.webp)",
+      "must_contain": [
+        "<img",
+        "src=\"https://media.example/statesu/blogs/bb/media/source.webp\"",
+        "alt=\"Sınıf fotoğrafı\"",
+        "width=\"1600\"",
+        "w640.webp 640w",
+        "w1280.webp 1280w",
+        "sizes=\"(max-width: 640px) 100vw, min(1600px, 100vw)\"",
+        "loading=\"lazy\""
+      ],
+      "must_not_contain": ["{width="]
+    },
+    {
+      "name": "trusted_media_with_width_pin",
+      "markdown": "![Retina](https://media.example/statesu/blogs/bb/media/source.webp){width=640}",
+      "must_contain": [
+        "<img",
+        "width=\"640\"",
+        "w640.webp 640w",
+        "w1280.webp 1280w",
+        "sizes=\"(max-width: 640px) 100vw, min(640px, 100vw)\"",
+        "loading=\"lazy\""
+      ],
+      "must_not_contain": ["{width=640}"]
+    },
+    {
+      "name": "width_zero_is_consumed_and_falls_back_to_metadata_width",
+      "markdown": "![Alt](https://media.example/statesu/blogs/bb/media/source.webp){width=0} after",
+      "must_contain": ["width=\"1600\"", "after"],
+      "must_not_contain": ["{width=0}"]
+    },
+    {
+      "name": "width_five_digits_is_ignored_and_kept_as_text",
+      "markdown": "![Ext](https://cdn.other.example/photo.jpg){width=99999}",
+      "must_contain": [
+        "src=\"https://cdn.other.example/photo.jpg\"",
+        "loading=\"lazy\"",
+        "{width=99999}"
+      ],
+      "must_not_contain": ["srcset=", "width=\"99999\""]
+    },
+    {
+      "name": "width_syntax_inside_code_and_fences_is_not_parsed",
+      "markdown": "Inline: `![a](https://example.com/a.png){width=640}`\n\n```md\n![b](https://example.com/b.png){width=320}\n```\n",
+      "must_contain": [
+        "<code>![a](https://example.com/a.png){width=640}</code>",
+        "![b](https://example.com/b.png){width=320}"
+      ],
+      "must_not_contain": ["<img"]
+    },
+    {
+      "name": "unknown_external_image_has_no_srcset",
+      "markdown": "![External](https://cdn.other.example/pic.png){width=480}",
+      "must_contain": [
+        "src=\"https://cdn.other.example/pic.png\"",
+        "alt=\"External\"",
+        "width=\"480\"",
+        "loading=\"lazy\""
+      ],
+      "must_not_contain": ["srcset=", "{width=480}"]
+    },
+    {
+      "name": "linked_image_preserves_anchor_and_img",
+      "markdown": "[![Badge](https://media.example/statesu/blogs/bb/media/source.webp)](https://example.com/target)",
+      "must_contain": [
+        "<a ",
+        "href=\"https://example.com/target\"",
+        "target=\"_blank\"",
+        "rel=\"noopener noreferrer\"",
+        "<img",
+        "src=\"https://media.example/statesu/blogs/bb/media/source.webp\""
+      ],
+      "must_not_contain": ["javascript:"]
+    },
+    {
+      "name": "xss_script_and_onerror_stripped",
+      "markdown": "Safe before.\n\n<script>alert(1)</script>\n\n<img src=\"x\" onerror=\"alert(2)\">\n\nSafe after.",
+      "must_contain": ["Safe before.", "Safe after."],
+      "must_not_contain": ["<script", "alert(1)", "onerror", "<img"]
+    },
+    {
+      "name": "xss_unsafe_link_and_image_protocols_demoted_to_text",
+      "markdown": "Click [here](javascript:alert(1)) or [data](data:text/html,hi) or ![broken](javascript:alert(2)).",
+      "must_contain": ["Click", "here", "data", "broken"],
+      "must_not_contain": ["<a", "<img", "javascript:", "data:text/html"]
+    },
+    {
+      "name": "nested_raw_html_inside_blockquote_and_table_stripped",
+      "markdown": "> Quote <svg onload=alert(1)>x</svg> text\n\n| A |\n| - |\n| <iframe src=\"https://evil.example\"></iframe> ok |\n",
+      "must_contain": ["<blockquote>", "Quote", "text", "<table>", "ok"],
+      "must_not_contain": ["<svg", "onload", "<iframe"]
+    }
+  ]
+}
