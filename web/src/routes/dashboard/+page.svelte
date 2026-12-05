@@ -6,6 +6,12 @@
 	import { draftProblem, importDraftRows, readMarkdownDraft } from '#lib/markdown.js';
 	import Turnstile from '#lib/components/Turnstile.svelte';
 	import EmbedAppearance from '#lib/components/EmbedAppearance.svelte';
+	import LanguageSelect from '#lib/components/LanguageSelect.svelte';
+	import Message from '#lib/components/Message.svelte';
+	import { useI18n } from '#lib/i18n/index.svelte.js';
+
+	const language = useI18n();
+	const { t } = language;
 
 	// The Turnstile site key is baked in at build time (web/.env.example);
 	// an empty key keeps the credential forms widget-free.
@@ -412,7 +418,7 @@
 	async function deletePat(pat) {
 		if (!pat.delete_warned) {
 			pat.delete_warned = true;
-			patError = `Confirm revocation of “${pat.name}”. Clients using it stop working immediately.`;
+			patError = t('Confirm revocation of “{name}”. Clients using it stop working immediately.', { name: pat.name });
 			return;
 		}
 		patError = '';
@@ -575,7 +581,7 @@
 		};
 		for (const file of [...(fileList ?? [])]) {
 			if (!file.type.startsWith('image/')) {
-				mediaError = `'${file.name}' is not recognized as an image by the browser.`;
+				mediaError = t('“{name}” is not recognized as an image by the browser.', { name: file.name });
 				continue;
 			}
 			await uploadMediaFile(file, target);
@@ -992,7 +998,7 @@
 	async function deletePost(post) {
 		if (!post.deleted_warned) {
 			post.deleted_warned = true;
-			postsError = `Delete “${post.slug}” again to confirm. Its slug stays reserved.`;
+			postsError = t('Delete “{slug}” again to confirm. Its slug stays reserved.', { slug: post.slug });
 			return;
 		}
 		busy = true;
@@ -1017,7 +1023,7 @@
 		importRows = [];
 		importError = '';
 		if (files.length > MAX_IMPORT_FILES) {
-			importError = `Choose up to ${MAX_IMPORT_FILES} files at a time.`;
+			importError = t('Choose up to {max} files at a time.', { max: MAX_IMPORT_FILES });
 			return;
 		}
 		const account = me;
@@ -1070,7 +1076,7 @@
 				const error = result.error === 'service unavailable'
 					? 'Exports are busy. Try again shortly.'
 					: result.status === 429 && result.retryAfter
-						? `Too many requests. Wait ${result.retryAfter}s and try again.`
+						? t('Too many requests. Wait {seconds}s and try again.', { seconds: result.retryAfter })
 						: result.error;
 				if (isAccount) accountExportError = error;
 				else postsExportError = error;
@@ -1150,87 +1156,96 @@
 </script>
 
 <svelte:head>
-	<title>Statesu — CMS dashboard</title>
+	<title>{t('Statesu — CMS dashboard')}</title>
 	<meta name="robots" content="noindex" />
 </svelte:head>
+
+{#snippet authHeader()}
+	<header class="account-header">
+		<a class="auth-brand" href="/">Statesu / {t('Dashboard')}</a>
+		<LanguageSelect />
+	</header>
+{/snippet}
+{#snippet blogsLink()}<button type="button" class="link" onclick={() => openView('blogs')}>{t('Blogs')}</button>{/snippet}
+{#snippet deletionComplete()}<p>{t('Completed at {time} UTC.', { time: formatTimestamp(deletionStatus?.completed_at) })}</p>{/snippet}
 
 <main class="dashboard">
 {#if !me && showDeletionStatus}
 	<section class="narrow" aria-labelledby="deletion-status-heading">
-		<a class="auth-brand" href="/">Statesu / Dashboard</a>
-		<h1 id="deletion-status-heading">Account deletion status</h1>
+		{@render authHeader()}
+		<h1 id="deletion-status-heading">{t('Account deletion status')}</h1>
 		{#if deletionStatus}
 			<div role="status">
 				{#if deletionStatus.status === 'complete' && deletionStatus.external_cleanup_incomplete}
-					<p><strong>Deletion complete.</strong> Statesu removed your account, posts, settings, stored bucket credentials and server-hosted media. One or more connected R2 buckets could not be reached, so delete any remaining uploaded images directly in your R2 dashboard if you no longer want them.</p>
-					{#if deletionStatus.completed_at}<p>Completed at {formatTimestamp(deletionStatus.completed_at)} UTC.</p>{/if}
+					<p><strong>{t('Deletion complete.')}</strong> {t('Statesu removed your account, posts, settings, stored bucket credentials and server-hosted media. One or more connected R2 buckets could not be reached, so delete any remaining uploaded images directly in your R2 dashboard if you no longer want them.')}</p>
+					{#if deletionStatus.completed_at}{@render deletionComplete()}{/if}
 				{:else if deletionStatus.status === 'complete'}
-					<p><strong>Deletion complete.</strong> Statesu removed the account, stored credentials and live data requested for cleanup.</p>
-					{#if deletionStatus.completed_at}<p>Completed at {formatTimestamp(deletionStatus.completed_at)} UTC.</p>{/if}
+					<p><strong>{t('Deletion complete.')}</strong> {t('Statesu removed the account, stored credentials and live data requested for cleanup.')}</p>
+					{#if deletionStatus.completed_at}{@render deletionComplete()}{/if}
 				{:else if deletionStatus.status === 'needs_attention'}
-					<p><strong>Deletion delayed.</strong> A storage issue is delaying cleanup. If you connected a bucket, keep its credentials active until cleanup finishes or contact the site operator if the delay persists.</p>
+					<p><strong>{t('Deletion delayed.')}</strong> {t('A storage issue is delaying cleanup. If you connected a bucket, keep its credentials active until cleanup finishes or contact the site operator if the delay persists.')}</p>
 				{:else}
-					<p><strong>Deletion requested.</strong> Your account is signed out and your blogs are no longer served by Statesu. Storage cleanup may still be pending.</p>
+					<p><strong>{t('Deletion requested.')}</strong> {t('Your account is signed out and your blogs are no longer served by Statesu. Storage cleanup may still be pending.')}</p>
 				{/if}
 			</div>
 		{/if}
-		<p>Save your receipt to check again without signing in. It expires 30 days after deletion completes.</p>
+		<p>{t('Save your receipt to check again without signing in. It expires 30 days after deletion completes.')}</p>
 		<form class="stack" onsubmit={checkDeletionStatus}>
-			<label for="deletion-receipt">Deletion receipt</label>
+			<label for="deletion-receipt">{t('Deletion receipt')}</label>
 			<input id="deletion-receipt" bind:value={deletionReceipt} autocomplete="off" spellcheck="false" required disabled={deletionBusy} oninput={() => { deletionStatus = null; deletionError = ''; }} />
 			<div class="row">
-				<button type="submit" disabled={deletionBusy || !deletionReceipt.trim()}>Check status</button>
-				<button type="button" class="link" disabled={deletionBusy} onclick={closeDeletionStatus}>Back to sign in</button>
+				<button type="submit" disabled={deletionBusy || !deletionReceipt.trim()}>{t('Check status')}</button>
+				<button type="button" class="link" disabled={deletionBusy} onclick={closeDeletionStatus}>{t('Back to sign in')}</button>
 			</div>
-			{#if deletionError}<p class="error" role="alert">{deletionError}</p>{/if}
+			{#if deletionError}<p class="error" role="alert">{t(deletionError)}</p>{/if}
 		</form>
 	</section>
 {:else if !me}
 	<section class="narrow">
-		<a class="auth-brand" href="/">Statesu / Dashboard</a>
-		<h1>{authMode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
-		<p>Sign in to manage your blogs and posts.</p>
+		{@render authHeader()}
+		<h1>{authMode === 'login' ? t('Welcome back') : t('Create your account')}</h1>
+		<p>{t('Sign in to manage your blogs and posts.')}</p>
 		{#if notice}
-			<p class="ok" role="status">{notice}</p>
+			<p class="ok" role="status">{t(notice)}</p>
 			{#if canResend}
 				<button type="button" class="link" onclick={resendVerification} disabled={authBusy}>
-					Resend the verification mail
+					{t('Resend the verification mail')}
 				</button>
 			{/if}
 		{/if}
 		<form class="stack" onsubmit={submitAuth}>
-			<label for="auth-email">Email</label>
+			<label for="auth-email">{t('Email')}</label>
 			<input id="auth-email" type="email" autocomplete="email" bind:value={authEmail} required />
-			<label for="auth-password">Password</label>
+			<label for="auth-password">{t('Password')}</label>
 			<input id="auth-password" type="password" autocomplete="current-password" bind:value={authPassword} required />
 			{#if turnstileSiteKey}
 				<Turnstile bind:token={turnstileToken} bind:this={challenge} sitekey={turnstileSiteKey} />
 			{/if}
 			<div class="row">
-				<button type="submit" disabled={authBusy}>{authMode === 'login' ? 'Sign in' : 'Create account'}</button>
+				<button type="submit" disabled={authBusy}>{authMode === 'login' ? t('Sign in') : t('Create account')}</button>
 				<button type="button" class="link" onclick={() => { authMode = authMode === 'login' ? 'register' : 'login'; authError = ''; notice = ''; }}>
-					{authMode === 'login' ? 'Need an account? Register' : 'Already registered? Sign in'}
+					{authMode === 'login' ? t('Need an account? Register') : t('Already registered? Sign in')}
 				</button>
 			</div>
 			{#if authError === 'email not verified'}
-				<p class="error" role="alert">This address is not verified yet.</p>
+				<p class="error" role="alert">{t('This address is not verified yet.')}</p>
 				<button type="button" class="link" onclick={resendVerification} disabled={authBusy}>
-					Resend the verification mail
+					{t('Resend the verification mail')}
 				</button>
 			{:else if authError}
-				<p class="error" role="alert">{authError}</p>
+				<p class="error" role="alert">{t(authError)}</p>
 			{/if}
 		</form>
-		<button type="button" class="link" onclick={() => (showDeletionStatus = true)} disabled={authBusy}>Check account deletion status</button>
+		<button type="button" class="link" onclick={() => (showDeletionStatus = true)} disabled={authBusy}>{t('Check account deletion status')}</button>
 	</section>
 {:else}
 	<div class="shell">
-		<aside class="menu" aria-label="Dashboard navigation">
+		<aside class="menu" aria-label={t('Dashboard navigation')}>
 			<div class="identity">
 				<a class="brand" href="/">Statesu</a>
 				<span class="email">{me.email}</span>
 			</div>
-			<nav class="items" aria-label="Account">
+			<nav class="items" aria-label={t('Account')}>
 				{#each VIEWS.filter((item) => !item.needsBlog) as item (item.id)}
 					<button
 						type="button"
@@ -1238,7 +1253,7 @@
 						aria-current={view === item.id ? 'page' : undefined}
 						onclick={() => openView(item.id)}
 					>
-						<span>{item.label}</span>
+						<span>{t(item.label)}</span>
 						{#if item.id === 'blogs'}<span class="nav-count" aria-hidden="true">{blogs.length}</span>{/if}
 					</button>
 				{/each}
@@ -1246,7 +1261,7 @@
 			{#if selectedBlog}
 				<div class="blog-workspace">
 					<div class="blog-switcher">
-						<label for="active-blog">Blog workspace</label>
+						<label for="active-blog">{t('Blog workspace')}</label>
 						<div class="blog-switcher-control">
 							<select id="active-blog" bind:value={selectedBlogId} onchange={() => selectBlog(selectedBlogId, view)}>
 								{#each blogs as blog (blog.id)}<option value={blog.id}>{blog.name}</option>{/each}
@@ -1254,7 +1269,7 @@
 							<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="m5 6 3-3 3 3M5 10l3 3 3-3" stroke="currentColor" stroke-width="1.5" /></svg>
 						</div>
 					</div>
-					<nav class="items" aria-label={`Blog: ${selectedBlog.name}`}>
+					<nav class="items" aria-label={t('Blog: {name}', { name: selectedBlog.name })}>
 						{#each VIEWS.filter((item) => item.needsBlog) as item (item.id)}
 							<button
 								type="button"
@@ -1262,33 +1277,34 @@
 								aria-current={view === item.id ? 'page' : undefined}
 								onclick={() => openView(item.id)}
 							>
-								{item.label}
+								{t(item.label)}
 							</button>
 						{/each}
 					</nav>
 				</div>
 			{/if}
 			<div class="menu-footer">
-				<a href="/docs/api">API documentation ↗</a>
-				<button type="button" class="link signout" onclick={signOut} disabled={deletionBusy}>Sign out</button>
+				<a href="/docs/api">{t('API documentation')} ↗</a>
+				<button type="button" class="link signout" onclick={signOut} disabled={deletionBusy}>{t('Sign out')}</button>
 			</div>
 		</aside>
 
-		<section class="content" aria-label="Dashboard content">
+		<section class="content" aria-label={t('Dashboard content')}>
 			<header class="content-header">
 				<div>
-					<h1>{activeView?.label}</h1>
-					<p class="page-description">{activeView?.description}</p>
+					<h1>{t(activeView?.label)}</h1>
+					<p class="page-description">{t(activeView?.description)}</p>
 				</div>
+				<LanguageSelect />
 			</header>
 			{#if view === 'blogs'}
 				<div class="view">
 					{#if blogs.length === 0}
-						<div class="empty-state"><strong>No blogs yet</strong><p>Create your first blog below to start writing.</p></div>
+						<div class="empty-state"><strong>{t('No blogs yet')}</strong><p>{t('Create your first blog below to start writing.')}</p></div>
 					{:else}
 						<div class="table-scroll">
-							<table class="blogs-table" aria-label="Blogs">
-								<thead><tr><th scope="col">Blog</th><th scope="col">Slug</th><th scope="col">Domain</th><th scope="col">Actions</th></tr></thead>
+							<table class="blogs-table" aria-label={t('Blogs')}>
+								<thead><tr><th scope="col">{t('Blog')}</th><th scope="col">{t('Slug')}</th><th scope="col">{t('Domain')}</th><th scope="col">{t('Actions')}</th></tr></thead>
 								<tbody>
 									{#each blogs as blog (blog.id)}
 										<tr>
@@ -1296,16 +1312,16 @@
 											<td><code>{blog.slug}</code></td>
 											<td>{blog.domain ?? '—'}</td>
 											<td class="actions">
-												<button type="button" class="link" aria-label={`Settings for ${blog.name}`} onclick={() => selectBlog(blog.id, 'settings')}>Settings</button>
-												<button type="button" class="link" aria-label={`${deleteBlogId === blog.id ? 'Confirm deletion of' : 'Delete'} ${blog.name}`} disabled={blogDeleteBusy} onclick={() => deleteBlog(blog)}>
-													{deleteBlogId === blog.id ? 'Confirm deletion' : 'Delete'}
+												<button type="button" class="link" aria-label={t('Settings for {name}', { name: blog.name })} onclick={() => selectBlog(blog.id, 'settings')}>{t('Settings')}</button>
+												<button type="button" class="link" aria-label={t(deleteBlogId === blog.id ? 'Confirm deletion of {name}' : 'Delete {name}', { name: blog.name })} disabled={blogDeleteBusy} onclick={() => deleteBlog(blog)}>
+													{deleteBlogId === blog.id ? t('Confirm deletion') : t('Delete')}
 												</button>
 											</td>
 										</tr>
 										{#if deleteBlogId === blog.id}
 											<tr class="delete-confirmation"><td colspan="4">
-												<p role="alert">Permanently delete “{blog.name}”, all its posts, domain and allowed origins? This cannot be undone.</p>
-												<button type="button" class="link" disabled={blogDeleteBusy} onclick={() => { deleteBlogId = null; blogDeleteError = ''; }}>Cancel</button>
+												<p role="alert">{t('Permanently delete “{name}”, all its posts, domain and allowed origins? This cannot be undone.', { name: blog.name })}</p>
+												<button type="button" class="link" disabled={blogDeleteBusy} onclick={() => { deleteBlogId = null; blogDeleteError = ''; }}>{t('Cancel')}</button>
 											</td></tr>
 										{/if}
 									{/each}
@@ -1313,16 +1329,16 @@
 							</table>
 						</div>
 					{/if}
-					{#if blogDeleteError}<p class="error" role="alert">{blogDeleteError}</p>{/if}
+					{#if blogDeleteError}<p class="error" role="alert">{t(blogDeleteError)}</p>{/if}
 					<section class="panel" aria-labelledby="create-blog-heading">
-					<h2 id="create-blog-heading">New blog</h2>
-					<form class="stack" onsubmit={createBlog} aria-label="Create a blog">
-						<label for="blog-name">Name</label>
-						<input id="blog-name" bind:value={newBlogName} placeholder="Writing desk" required />
-						<label for="blog-slug">Slug</label>
+					<h2 id="create-blog-heading">{t('New blog')}</h2>
+					<form class="stack" onsubmit={createBlog} aria-label={t('Create a blog')}>
+						<label for="blog-name">{t('Name')}</label>
+						<input id="blog-name" bind:value={newBlogName} placeholder={t('Writing desk')} required />
+						<label for="blog-slug">{t('Slug')}</label>
 						<input id="blog-slug" bind:value={newBlogSlug} placeholder="writing-desk" pattern="[a-z0-9]+(-[a-z0-9]+)*" required />
-						<div><button type="submit">Create blog</button></div>
-						{#if newBlogError}<p class="error" role="alert">{newBlogError}</p>{/if}
+						<div><button type="submit">{t('Create blog')}</button></div>
+						{#if newBlogError}<p class="error" role="alert">{t(newBlogError)}</p>{/if}
 					</form>
 					</section>
 				</div>
@@ -1330,37 +1346,37 @@
 				<div class="view">
 
 					{#if !selectedBlog}
-						<p class="note">Create a blog in <button type="button" class="link" onclick={() => openView('blogs')}>Blogs</button> first.</p>
+						<p class="note"><Message id={'Create a blog in {blogs} first.'} parts={{ blogs: blogsLink }} /></p>
 					{:else}
 						<div class="toolbar">
-							<span class="list-summary">{posts.length} {posts.length === 1 ? 'post' : 'posts'}</span>
-							<button type="button" onclick={startDraftPost}>New post</button>
+							<span class="list-summary">{t('postCount', { count: posts.length })}</span>
+							<button type="button" onclick={startDraftPost}>{t('New post')}</button>
 						</div>
-						{#if postsError}<p class="error" role="alert">{postsError}</p>{/if}
+						{#if postsError}<p class="error" role="alert">{t(postsError)}</p>{/if}
 						{#if posts.length === 0}
-							<div class="empty-state"><strong>No posts yet</strong><p>Create a post to start writing. Drafts stay private until you publish them.</p></div>
+							<div class="empty-state"><strong>{t('No posts yet')}</strong><p>{t('Create a post to start writing. Drafts stay private until you publish them.')}</p></div>
 						{:else}
 							<div class="table-scroll">
 								<table>
-									<thead><tr><th scope="col">Post</th><th scope="col">Status</th><th scope="col">Publication time</th><th scope="col">Actions</th></tr></thead>
+									<thead><tr><th scope="col">{t('Post')}</th><th scope="col">{t('Status')}</th><th scope="col">{t('Publication time')}</th><th scope="col">{t('Actions')}</th></tr></thead>
 									<tbody>
 										{#each posts as post (post.id)}
 											<tr>
 												<td><button type="button" class="link post-title" onclick={() => startEditPost(post)}>{post.title}</button><code class="post-slug">/{post.slug}</code></td>
-												<td><span class="pill" class:published={post.status === 'published'}>{post.scheduled_at != null ? 'Scheduled' : post.status}</span></td>
+												<td><span class="pill" class:published={post.status === 'published'}>{t(post.scheduled_at != null ? 'Scheduled' : post.status)}</span></td>
 												<td>
 													{#if post.scheduled_at != null}
-														{new Date(post.scheduled_at * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })} (local)
+														{t('{time} (local)', { time: new Date(post.scheduled_at * 1000).toLocaleString(language.locale, { dateStyle: 'medium', timeStyle: 'short' }) })}
 													{:else}
 														{formatTimestamp(post.published_at)}{post.published_at != null ? ' UTC' : ''}
 													{/if}
 												</td>
 												<td class="actions">
-													<button type="button" class="link" onclick={() => startEditPost(post)}>Edit</button>
+													<button type="button" class="link" onclick={() => startEditPost(post)}>{t('Edit')}</button>
 													<button type="button" class="link" onclick={() => togglePublish(post)} disabled={busy}>
-														{post.status === 'published' ? 'Withdraw' : post.scheduled_at != null ? 'Publish now' : 'Publish'}
+														{post.status === 'published' ? t('Withdraw') : post.scheduled_at != null ? t('Publish now') : t('Publish')}
 													</button>
-													<button type="button" class="link" onclick={() => deletePost(post)}>Delete</button>
+													<button type="button" class="link" onclick={() => deletePost(post)}>{t('Delete')}</button>
 												</td>
 											</tr>
 										{/each}
@@ -1371,17 +1387,17 @@
 
 						{#if editor}
 							<div class="editor">
-								<h2>{editor.id ? 'Edit post' : 'New post'}</h2>
+								<h2>{editor.id ? t('Edit post') : t('New post')}</h2>
 								<form class="stack" onsubmit={(e) => { e.preventDefault(); saveEditor(); }}>
 									<div class="row wide">
-										<span><label for="post-slug">Slug</label>
+										<span><label for="post-slug">{t('Slug')}</label>
 											<input id="post-slug" bind:value={editor.slug} pattern="[a-z0-9]+(-[a-z0-9]+)*" required /></span>
-										<span><label for="post-title">Title</label>
+										<span><label for="post-title">{t('Title')}</label>
 											<input id="post-title" bind:value={editor.title} required /></span>
 									</div>
 									<label for="post-content">Markdown</label>
 									<div class="media-toolbar">
-										<button type="button" class="link media-button" disabled={uploading || !!deletingMediaId} onclick={() => document.getElementById('media-pick')?.click()}>Add images…</button>
+										<button type="button" class="link media-button" disabled={uploading || !!deletingMediaId} onclick={() => document.getElementById('media-pick')?.click()}>{t('Add images…')}</button>
 										<input
 											id="media-pick"
 											type="file"
@@ -1394,10 +1410,10 @@
 												event.currentTarget.value = '';
 											}}
 										/>
-										<span class="note">…or drop / paste an image onto the editor. The file name becomes the alt text.</span>
-										{#if uploading}<p class="note" role="status">Uploading {uploadingName}…</p>{/if}
-										{#if mediaError}<p class="error" role="alert">{mediaError}</p>{/if}
-										{#if mediaNote}<p class="note" role="status">{mediaNote}</p>{/if}
+										<span class="note">{t('…or drop / paste an image onto the editor. The file name becomes the alt text.')}</span>
+										{#if uploading}<p class="note" role="status">{t('Uploading {name}…', { name: uploadingName })}</p>{/if}
+										{#if mediaError}<p class="error" role="alert">{t(mediaError)}</p>{/if}
+										{#if mediaNote}<p class="note" role="status">{t(mediaNote)}</p>{/if}
 									</div>
 									<textarea
 										id="post-content"
@@ -1406,52 +1422,52 @@
 										ondrop={onEditorDrop}
 										ondragover={(event) => event.preventDefault()}
 										onpaste={onEditorPaste}
-										placeholder={'# Heading\n\nBody text…'}
+										placeholder={t('# Heading\n\nBody text…')}
 									></textarea>
 									{#if previewHtml}
 										<div class="preview mt">
-											<h4>Preview</h4>
+											<h4>{t('Preview')}</h4>
 											<div class="statesu-body">{@html previewHtml}</div>
 										</div>
 									{/if}
-									{#if editorNotice}<p class="note" role="status">{editorNotice}</p>{/if}
+									{#if editorNotice}<p class="note" role="status">{t(editorNotice)}</p>{/if}
 									{#if editor.status === 'draft'}
-										<label class="check"><input type="checkbox" bind:checked={editor.schedule} /> Publish later</label>
+										<label class="check"><input type="checkbox" bind:checked={editor.schedule} /> {t('Publish later')}</label>
 										{#if editor.schedule}
 											<div>
-												<label for="post-scheduled-at">Publication date and time</label>
+												<label for="post-scheduled-at">{t('Publication date and time')}</label>
 												<input id="post-scheduled-at" type="datetime-local" bind:value={editor.localTime} required aria-describedby="post-schedule-help" />
-												<p id="post-schedule-help" class="field-help">Time zone: {Intl.DateTimeFormat().resolvedOptions().timeZone}. The post stays private until publication.{editor.originalSchedule != null ? ' Uncheck “Publish later” and save to cancel the schedule.' : ''}</p>
+												<p id="post-schedule-help" class="field-help">{t('Time zone: {zone}. The post stays private until publication.', { zone: Intl.DateTimeFormat().resolvedOptions().timeZone })}{#if editor.originalSchedule != null} {t('Uncheck “Publish later” and save to cancel the schedule.')}{/if}</p>
 											</div>
 										{/if}
 									{/if}
 									<div class="row">
-										<button type="submit" disabled={busy || uploading || !!deletingMediaId}>{busy ? 'Saving…' : editorNotice ? 'Save live changes' : editor.id ? 'Save changes' : editor.schedule ? 'Schedule post' : 'Create draft'}</button>
-										<button type="button" class="link" onclick={() => (editor = null)}>Cancel</button>
+										<button type="submit" disabled={busy || uploading || !!deletingMediaId}>{busy ? t('Saving…') : editorNotice ? t('Save live changes') : editor.id ? t('Save changes') : editor.schedule ? t('Schedule post') : t('Create draft')}</button>
+										<button type="button" class="link" onclick={() => (editor = null)}>{t('Cancel')}</button>
 									</div>
 											<div class="media-list">
 												{#if media.length === 0}
-													<span class="note">No media in this blog yet.</span>
+													<span class="note">{t('No media in this blog yet.')}</span>
 												{:else}
-													<span class="note">Media — {media.length}</span>
+													<span class="note">{t('Media — {count}', { count: media.length })}</span>
 													<ul>
 														{#each media as mediaEntry (mediaEntry.id)}
 															<li>
 																{#if mediaEntry.public_url}<img class="media-thumbnail" src={mediaEntry.public_url} alt="" loading="lazy" />{/if}
 																<code>{mediaEntry.mime}</code>
 																{mediaEntry.width ?? '?'}×{mediaEntry.height ?? '?'} · {Math.round(mediaEntry.stored_bytes / 1024)} KiB
-																<button type="button" class="link" disabled={uploading || !!deletingMediaId || !mediaEntry.public_url} onclick={() => insertClipboardMarkdown(markdownForMedia(mediaEntry, mediaEntry.id))}>Insert</button>
-																<button type="button" class="link" disabled={uploading || !!deletingMediaId} onclick={() => deleteMediaEntry(mediaEntry)}>{deletingMediaId === mediaEntry.id ? 'Deleting…' : mediaEntry.delete_warned ? 'Confirm delete' : 'Delete'}</button>
+																<button type="button" class="link" disabled={uploading || !!deletingMediaId || !mediaEntry.public_url} onclick={() => insertClipboardMarkdown(markdownForMedia(mediaEntry, mediaEntry.id))}>{t('Insert')}</button>
+																<button type="button" class="link" disabled={uploading || !!deletingMediaId} onclick={() => deleteMediaEntry(mediaEntry)}>{deletingMediaId === mediaEntry.id ? t('Deleting…') : mediaEntry.delete_warned ? t('Confirm delete') : t('Delete')}</button>
 																{#if mediaEntry.delete_warned}
-																	<button type="button" class="link" disabled={!!deletingMediaId} onclick={() => (mediaEntry.delete_warned = false)}>Cancel deletion</button>
-																	<p class="media-warning">Permanently delete this image? References in this editor will be removed. Other saved posts may show a broken image.</p>
+																	<button type="button" class="link" disabled={!!deletingMediaId} onclick={() => (mediaEntry.delete_warned = false)}>{t('Cancel deletion')}</button>
+																	<p class="media-warning">{t('Permanently delete this image? References in this editor will be removed. Other saved posts may show a broken image.')}</p>
 																{/if}
 															</li>
 														{/each}
 													</ul>
 												{/if}
 											</div>
-									{#if editorError}<p class="error" role="alert">{editorError}</p>{/if}
+									{#if editorError}<p class="error" role="alert">{t(editorError)}</p>{/if}
 								</form>
 							</div>
 						{/if}
@@ -1460,43 +1476,43 @@
 			{:else if view === 'settings'}
 				<div class="view">
 					{#if !selectedBlog}
-						<p class="note">Create a blog in <button type="button" class="link" onclick={() => openView('blogs')}>Blogs</button> first.</p>
+						<p class="note"><Message id={'Create a blog in {blogs} first.'} parts={{ blogs: blogsLink }} /></p>
 					{:else}
-						<nav class="section-nav" aria-label="Settings sections">
-							<a href="#delivery">Domain & origins</a><a href="#storage">Media storage</a><a href="#integration">Website integration</a><a href="#appearance">Appearance</a>
+						<nav class="section-nav" aria-label={t('Settings sections')}>
+							<a href="#delivery">{t('Domain & origins')}</a><a href="#storage">{t('Media storage')}</a><a href="#integration">{t('Website integration')}</a><a href="#appearance">{t('Appearance')}</a>
 						</nav>
 						<section class="panel" id="delivery" aria-labelledby="delivery-heading">
-						<h2 id="delivery-heading">Domain and allowed origins</h2>
-						<p>Choose which websites can read your posts through the public API.</p>
+						<h2 id="delivery-heading">{t('Domain and allowed origins')}</h2>
+						<p>{t('Choose which websites can read your posts through the public API.')}</p>
 						<form class="stack" onsubmit={(e) => { e.preventDefault(); saveSettings(); }}>
-							<label for="blog-domain">Domain (optional)</label>
+							<label for="blog-domain">{t('Domain (optional)')}</label>
 							<input id="blog-domain" bind:value={domainDraft} placeholder="example.com" />
 							{#if selectedBlog.domain}
-								<div><button type="button" class="link" onclick={removeDomain}>Remove domain</button></div>
+								<div><button type="button" class="link" onclick={removeDomain}>{t('Remove domain')}</button></div>
 							{/if}
-							<p class="field-help">For reference only. Leave blank to remove; this does not change allowed origins.</p>
-							<label for="blog-origins">Allowed origins</label>
+							<p class="field-help">{t('For reference only. Leave blank to remove; this does not change allowed origins.')}</p>
+							<label for="blog-origins">{t('Allowed origins')}</label>
 							<textarea id="blog-origins" rows="4" bind:value={originsDraft} aria-describedby="origins-help" placeholder={'https://example.com\nhttp://localhost:5173'}></textarea>
-							<p class="field-help" id="origins-help">One exact origin per line, including https:// or http:// and an optional port. No paths.</p>
-							<div><button type="submit">Save settings</button></div>
-							{#if settingsSaved}<p class="ok">Settings saved.</p>{/if}
+							<p class="field-help" id="origins-help">{t('One exact origin per line, including https:// or http:// and an optional port. No paths.')}</p>
+							<div><button type="submit">{t('Save settings')}</button></div>
+							{#if settingsSaved}<p class="ok">{t('Settings saved.')}</p>{/if}
 
-							{#if settingsError}<p class="error" role="alert">{settingsError}</p>{/if}
+							{#if settingsError}<p class="error" role="alert">{t(settingsError)}</p>{/if}
 						</form>
 						</section>
 						<section class="panel" id="storage" aria-labelledby="storage-heading">
-						<h2 id="storage-heading">Media storage</h2>
-							<p>Choose where new images are uploaded. Existing images stay where they are.</p>
-							{#if storageError}<p class="error" role="alert">{storageError}</p>{/if}
-							{#if storageNote}<p class="ok" role="status">{storageNote}</p>{/if}
+						<h2 id="storage-heading">{t('Media storage')}</h2>
+							<p>{t('Choose where new images are uploaded. Existing images stay where they are.')}</p>
+							{#if storageError}<p class="error" role="alert">{t(storageError)}</p>{/if}
+							{#if storageNote}<p class="ok" role="status">{t(storageNote)}</p>{/if}
 							<p>
-								In use: <code>{storagePreference.connection_id ? 'your R2 bucket' : "Statesu's bucket"}</code>
-								<button type="button" class="link" onclick={useServerStorage} disabled={storagePreference && !storagePreference.connection_id}>Use Statesu's bucket</button>
+								{t('In use:')} <code>{storagePreference.connection_id ? t('your R2 bucket') : t('Statesu\'s bucket')}</code>
+								<button type="button" class="link" onclick={useServerStorage} disabled={storagePreference && !storagePreference.connection_id}>{t('Use Statesu\'s bucket')}</button>
 							</p>
 							{#if connections.length > 0}
 								<div class="table-scroll">
 									<table>
-										<thead><tr><th scope="col">Bucket</th><th scope="col">Prefix</th><th scope="col">Public URL</th><th scope="col">Actions</th></tr></thead>
+										<thead><tr><th scope="col">{t('Bucket')}</th><th scope="col">{t('Prefix')}</th><th scope="col">{t('Public URL')}</th><th scope="col">{t('Actions')}</th></tr></thead>
 										<tbody>
 											{#each connections as connection (connection.id)}
 												<tr>
@@ -1504,8 +1520,8 @@
 													<td>{connection.prefix ?? ''}</td>
 													<td><code>{connection.public_base_url}</code></td>
 													<td class="actions">
-														<button type="button" class="link" onclick={() => useCustomStorage(connection)} disabled={storagePreference.connection_id === connection.id}>Use</button>
-														<button type="button" class="link" onclick={() => deleteConnection(connection)}>{connection.delete_warned ? 'Confirm delete' : 'Delete'}</button>
+														<button type="button" class="link" onclick={() => useCustomStorage(connection)} disabled={storagePreference.connection_id === connection.id}>{t('Use')}</button>
+														<button type="button" class="link" onclick={() => deleteConnection(connection)}>{connection.delete_warned ? t('Confirm delete') : t('Delete')}</button>
 													</td>
 												</tr>
 											{/each}
@@ -1514,31 +1530,32 @@
 								</div>
 							{/if}
 							<details>
-								<summary>Connect your own R2 bucket</summary>
+								<summary>{t('Connect your own R2 bucket')}</summary>
 								<div class="details-body">
 									<aside class="note" aria-labelledby="r2-security-heading">
-										<strong id="r2-security-heading">Security: connect a dedicated media bucket</strong>
-										<p>Statesu stores your secret access key encrypted and decrypts it on the server to upload and delete media on your behalf. Credentials are never returned in API responses.</p>
-										<p>Use R2 S3 credentials with <strong>Object Read &amp; Write access to this bucket only</strong>. Never provide your Cloudflare Global API Key or account-wide credentials. A key prefix does not restrict what the credentials can access.</p>
-										<p>Use a bucket dedicated to public media, not private or unrelated files. Uploaded media is public; your bucket needs a public domain.</p>
-										<p>You can revoke these credentials in Cloudflare at any time. Revoking them stops future uploads and cleanup; already-public media may remain accessible.</p>
+										<strong id="r2-security-heading">{t('Security: connect a dedicated media bucket')}</strong>
+										<p>{t('Statesu stores your secret access key encrypted and decrypts it on the server to upload and delete media on your behalf. Credentials are never returned in API responses.')}</p>
+										{#snippet access()}<strong>{t('Object Read & Write access to this bucket only')}</strong>{/snippet}
+										<p><Message id={'Use R2 S3 credentials with {access}. Never provide your Cloudflare Global API Key or account-wide credentials. A key prefix does not restrict what the credentials can access.'} parts={{ access }} /></p>
+										<p>{t('Use a bucket dedicated to public media, not private or unrelated files. Uploaded media is public; your bucket needs a public domain.')}</p>
+										<p>{t('You can revoke these credentials in Cloudflare at any time. Revoking them stops future uploads and cleanup; already-public media may remain accessible.')}</p>
 									</aside>
 									<form class="stack" onsubmit={(event) => { event.preventDefault(); void createConnection(event); }}>
-										<label for="conn-name">Name (optional)</label>
-										<input id="conn-name" bind:value={connectionDraft.name} placeholder="Blog photos" />
-										<label for="conn-account">Cloudflare account ID (32 hex characters)</label>
+										<label for="conn-name">{t('Name (optional)')}</label>
+										<input id="conn-name" bind:value={connectionDraft.name} placeholder={t('Blog photos')} />
+										<label for="conn-account">{t('Cloudflare account ID (32 hex characters)')}</label>
 										<input id="conn-account" bind:value={connectionDraft.account_id} size="32" required />
-										<label for="conn-bucket">Bucket name</label>
+										<label for="conn-bucket">{t('Bucket name')}</label>
 										<input id="conn-bucket" bind:value={connectionDraft.bucket} required />
-										<label for="conn-prefix">Object key prefix (optional, e.g. statesu)</label>
+										<label for="conn-prefix">{t('Object key prefix (optional, e.g. statesu)')}</label>
 										<input id="conn-prefix" bind:value={connectionDraft.prefix} />
-										<label for="conn-public">Public base URL (https://media.example.com)</label>
+										<label for="conn-public">{t('Public base URL (https://media.example.com)')}</label>
 										<input id="conn-public" bind:value={connectionDraft.public_base_url} required />
-										<label for="conn-key">Access key ID</label>
+										<label for="conn-key">{t('Access key ID')}</label>
 										<input id="conn-key" bind:value={connectionDraft.access_key_id} required />
-										<label for="conn-secret">R2 secret access key</label>
+										<label for="conn-secret">{t('R2 secret access key')}</label>
 										<input id="conn-secret" type="password" bind:value={connectionDraft.secret_key} required />
-										<button type="submit">Verify and connect</button>
+										<button type="submit">{t('Verify and connect')}</button>
 									</form>
 								</div>
 							</details>
@@ -1547,166 +1564,169 @@
 				</div>
 				{#if selectedBlog}
 				<section class="panel" id="integration" aria-labelledby="integration-heading">
-					<h2 id="integration-heading">Website integration</h2>
-						<p>Show published posts on your website with a single embed snippet.</p>
-						<p><strong>SEO on your own domain:</strong> The embed loads posts after JavaScript runs. To serve post content and metadata in the initial HTML, set up <a href="/docs/integration#search">server-side rendering (SSR) or static export</a> on your website. No setting is required in Statesu.</p>
+					<h2 id="integration-heading">{t('Website integration')}</h2>
+						<p>{t('Show published posts on your website with a single embed snippet.')}</p>
+						{#snippet delivery()}<a href="/docs/integration#search">{t('server-side rendering (SSR) or static export')}</a>{/snippet}
+						<p><strong>{t('SEO on your own domain:')}</strong> <Message id={'The embed loads posts after JavaScript runs. To serve post content and metadata in the initial HTML, set up {delivery} on your website. No setting is required in Statesu.'} parts={{ delivery }} /></p>
 						<div class="stack">
-						<label for="integration-origin">Website address</label>
+						<label for="integration-origin">{t('Website address')}</label>
 						<input id="integration-origin" bind:value={integrationOriginDraft} placeholder="burakselcuk.me" />
 						{#if integrationOriginDraft.trim() !== '' && !integrationOriginValid}
-							<p class="error" role="alert">Enter a valid site address like burakselcuk.me or https://burakselcuk.me.</p>
+							<p class="error" role="alert">{t('Enter a valid site address like burakselcuk.me or https://burakselcuk.me.')}</p>
 						{/if}
-						<label for="integration-path">Posts path</label>
+						<label for="integration-path">{t('Posts path')}</label>
 						<input id="integration-path" bind:value={integrationPath} placeholder="/blog" />
 						{#if !integrationPathValid}
-							<p class="error" role="alert">The posts path must be a single lowercase segment (like /blog) or exactly /.</p>
+							<p class="error" role="alert">{t('The posts path must be a single lowercase segment (like /blog) or exactly /.')}</p>
 						{/if}
 						{#if integrationOriginDraft.trim() === ''}
-							<p class="field-help">Enter the website where you want your posts to appear.</p>
+							<p class="field-help">{t('Enter the website where you want your posts to appear.')}</p>
 						{/if}
 						{#if integrationExampleUrl}
-							<p>Example: <code>{integrationExampleUrl}</code></p>
+							<p>{t('Example:')} <code>{integrationExampleUrl}</code></p>
 						{/if}
-						<div><button type="button" class="secondary" disabled={!integrationOriginValid} onclick={allowIntegrationOrigin}>Add site origin to the list</button></div>
-						<p class="field-help">Then use Save settings in Domain and allowed origins to apply the change.</p>
+						<div><button type="button" class="secondary" disabled={!integrationOriginValid} onclick={allowIntegrationOrigin}>{t('Add site origin to the list')}</button></div>
+						<p class="field-help">{t('Then use Save settings in Domain and allowed origins to apply the change.')}</p>
 						</div>
-						<p>Your hosting must route all URLs under the posts path to an HTML page containing this snippet.</p>
+						<p>{t('Your hosting must route all URLs under the posts path to an HTML page containing this snippet.')}</p>
 						<div>
-							<button type="button" disabled={!integrationSnippet || !integrationOriginValid} onclick={copyIntegration}>{integrationCopied ? 'Copied!' : 'Copy code'}</button>
+							<button type="button" disabled={!integrationSnippet || !integrationOriginValid} onclick={copyIntegration}>{integrationCopied ? t('Copied!') : t('Copy code')}</button>
 						</div>
-						{#if integrationNote}<p class="ok" role="status">{integrationNote}</p>{/if}
+						{#if integrationNote}<p class="ok" role="status">{t(integrationNote)}</p>{/if}
 						<details>
-							<summary>Copyable integration code</summary>
+							<summary>{t('Copyable integration code')}</summary>
 							<div class="details-body">
 								<pre><code>{integrationSnippet}</code></pre>
 							</div>
 						</details>
 				</section>
-				<section class="panel" id="appearance" aria-label="Embed appearance">
+				<section class="panel" id="appearance" aria-label={t('Embed appearance')}>
 					<EmbedAppearance blog={selectedBlog} save={saveAppearance} />
 				</section>
 				{/if}
 			{:else if view === 'data'}
 				<div class="view data-view">
 					<section class="panel" aria-labelledby="export-posts-heading">
-						<h2 id="export-posts-heading">Export posts</h2>
-						<p>Download a ZIP with one Markdown file per post, grouped by blog. Pending publication times are included. Deleted posts, image files and blog settings aren’t included. Existing image links stay in the Markdown.</p>
-						<div><button type="button" onclick={() => downloadExport('posts')} disabled={exporting !== null}>{exporting === 'posts' ? 'Preparing download…' : 'Download Markdown ZIP'}</button></div>
-						{#if postsExportError}<p class="error" role="alert">{postsExportError}</p>{/if}
+						<h2 id="export-posts-heading">{t('Export posts')}</h2>
+						<p>{t('Download a ZIP with one Markdown file per post, grouped by blog. Pending publication times are included. Deleted posts, image files and blog settings aren’t included. Existing image links stay in the Markdown.')}</p>
+						<div><button type="button" onclick={() => downloadExport('posts')} disabled={exporting !== null}>{exporting === 'posts' ? t('Preparing download…') : t('Download Markdown ZIP')}</button></div>
+						{#if postsExportError}<p class="error" role="alert">{t(postsExportError)}</p>{/if}
 					</section>
 					<section class="panel" id="export-account" aria-labelledby="export-account-heading">
-						<h2 id="export-account-heading">Export account data</h2>
-						<p>Download your email address, retained session and API token records, blog settings, posts (including retained deleted posts), and media inventory. This does not include image files, credentials, backups, or provider logs.</p>
-						<p>This ZIP contains personal data. Keep it somewhere private.</p>
+						<h2 id="export-account-heading">{t('Export account data')}</h2>
+						<p>{t('Download your email address, retained session and API token records, blog settings, posts (including retained deleted posts), and media inventory. This does not include image files, credentials, backups, or provider logs.')}</p>
+						<p>{t('This ZIP contains personal data. Keep it somewhere private.')}</p>
 						<form class="stack" onsubmit={(event) => { event.preventDefault(); downloadExport('account'); }}>
-							<label for="export-password">Password for account export</label>
+							<label for="export-password">{t('Password for account export')}</label>
 							<input id="export-password" type="password" autocomplete="current-password" bind:value={exportPassword} required disabled={exporting !== null} />
-							<div><button type="submit" disabled={exporting !== null || !exportPassword}>{exporting === 'account' ? 'Preparing download…' : 'Download account ZIP'}</button></div>
-							{#if accountExportError}<p class="error" role="alert">{accountExportError}</p>{/if}
+							<div><button type="submit" disabled={exporting !== null || !exportPassword}>{exporting === 'account' ? t('Preparing download…') : t('Download account ZIP')}</button></div>
+							{#if accountExportError}<p class="error" role="alert">{t(accountExportError)}</p>{/if}
 						</form>
 					</section>
 					<section class="panel" aria-labelledby="import-posts-heading">
-						<h2 id="import-posts-heading">Import Markdown</h2>
+						<h2 id="import-posts-heading">{t('Import Markdown')}</h2>
 						{#if !blogs.length}
-							<p>Create a blog in <button type="button" class="link" onclick={() => openView('blogs')}>Blogs</button> before importing posts.</p>
+							<p><Message id={'Create a blog in {blogs} before importing posts.'} parts={{ blogs: blogsLink }} /></p>
 						{:else}
-							<p>Choose up to {MAX_IMPORT_FILES} UTF-8 Markdown files and review their titles and slugs. Unzip exports before importing. Imports create new drafts without overwriting posts or restoring publication dates or schedules.</p>
+							<p>{t('Choose up to {max} UTF-8 Markdown files and review their titles and slugs. Unzip exports before importing. Imports create new drafts without overwriting posts or restoring publication dates or schedules.', { max: MAX_IMPORT_FILES })}</p>
 							<div class="stack">
-								<label for="import-blog">Import drafts into</label>
+								<label for="import-blog">{t('Import drafts into')}</label>
 								<select id="import-blog" value={importTarget} onchange={(event) => (importBlogId = event.currentTarget.value)} disabled={importBusy || importedCount > 0}>
 									{#each blogs as blog (blog.id)}<option value={blog.id}>{blog.name}</option>{/each}
 								</select>
-								<label for="markdown-files">Markdown files</label>
+								<label for="markdown-files">{t('Markdown files')}</label>
 								<input id="markdown-files" type="file" accept=".md,.markdown" multiple onchange={chooseMarkdown} disabled={readingMarkdown || importBusy} />
 							</div>
-							{#if readingMarkdown}<p role="status">Reading files…</p>{/if}
-							{#if importError}<p class="error" role="alert">{importError}</p>{/if}
+							{#if readingMarkdown}<p role="status">{t('Reading files…')}</p>{/if}
+							{#if importError}<p class="error" role="alert">{t(importError)}</p>{/if}
 							{#if importRows.length}
 								<div class="table-scroll">
-									<table class="import-table" aria-label="Markdown import preview">
-										<thead><tr><th scope="col">File</th><th scope="col">Title</th><th scope="col">Slug</th><th scope="col">Status</th></tr></thead>
+									<table class="import-table" aria-label={t('Markdown import preview')}>
+										<thead><tr><th scope="col">{t('File')}</th><th scope="col">{t('Title')}</th><th scope="col">{t('Slug')}</th><th scope="col">{t('Status')}</th></tr></thead>
 										<tbody>
 											{#each importRows as row, index (row)}
 												<tr>
 													<td>{row.name}</td>
 													{#if row.draft}
-														<td><input aria-label={`Title for ${row.name}`} bind:value={row.draft.title} disabled={importBusy || row.imported} oninput={() => (row.error = '')} /></td>
-														<td><input aria-label={`Slug for ${row.name}`} bind:value={row.draft.slug} disabled={importBusy || row.imported} oninput={() => (row.error = '')} /></td>
+														<td><input aria-label={t('Title for {name}', { name: row.name })} bind:value={row.draft.title} disabled={importBusy || row.imported} oninput={() => (row.error = '')} /></td>
+														<td><input aria-label={t('Slug for {name}', { name: row.name })} bind:value={row.draft.slug} disabled={importBusy || row.imported} oninput={() => (row.error = '')} /></td>
 													{:else}
 														<td>—</td><td>—</td>
 													{/if}
-													<td>{row.imported ? 'Imported' : importProblems[index] || row.error || 'Ready'}</td>
+													<td>{t(row.imported ? 'Imported' : importProblems[index] || row.error || 'Ready')}</td>
 												</tr>
 											{/each}
 										</tbody>
 									</table>
 								</div>
 								<div class="row">
-									<button type="button" onclick={importMarkdown} disabled={!importReady || !importTarget || importBusy}>{importBusy ? 'Importing…' : `Import drafts (${importReady})`}</button>
-									<button type="button" class="link" onclick={() => (importRows = [])} disabled={importBusy}>Clear files</button>
+									<button type="button" onclick={importMarkdown} disabled={!importReady || !importTarget || importBusy}>{importBusy ? t('Importing…') : t('Import drafts ({count})', { count: importReady })}</button>
+									<button type="button" class="link" onclick={() => (importRows = [])} disabled={importBusy}>{t('Clear files')}</button>
 								</div>
-								<p role="status">{importedCount} of {importRows.length} imported. Check the preview for any files that still need attention.</p>
+								<p role="status">{t('{done} of {total} imported. Check the preview for any files that still need attention.', { done: importedCount, total: importRows.length })}</p>
 							{/if}
 						{/if}
 					</section>
 					<section class="panel" aria-labelledby="delete-account-heading">
-						<h2 id="delete-account-heading">Delete account</h2>
-						<p>This is permanent. <a href="#export-account">Export your account data</a> before continuing if you want to keep a copy.</p>
+						<h2 id="delete-account-heading">{t('Delete account')}</h2>
+						{#snippet exportData()}<a href="#export-account">{t('Export your account data')}</a>{/snippet}
+						<p><Message id={'This is permanent. {exportData} before continuing if you want to keep a copy.'} parts={{ exportData }} /></p>
 						{#if confirmDeletion}
 							<ul>
-								<li>All sessions, API tokens and CLI grants are revoked immediately. Your blogs stop being served by Statesu.</li>
-								<li>Your account, blogs, posts (including drafts and deleted posts), settings and stored bucket credentials are removed from the live service.</li>
-								<li>Uploaded images and variants in Statesu storage are removed in the background, so image links pointing to deleted files (including in exported Markdown) will stop working.</li>
-								<li>For connected R2 buckets, choose below whether Statesu should also delete uploaded images from your buckets. If a bucket cannot be reached, account deletion still completes and you can remove those files directly in R2; unrelated bucket files are never touched.</li>
-								<li>This does not remove static pages on your site or third-party copies or caches. Backups may persist according to the operator’s retention policy.</li>
+								<li>{t('All sessions, API tokens and CLI grants are revoked immediately. Your blogs stop being served by Statesu.')}</li>
+								<li>{t('Your account, blogs, posts (including drafts and deleted posts), settings and stored bucket credentials are removed from the live service.')}</li>
+								<li>{t('Uploaded images and variants in Statesu storage are removed in the background, so image links pointing to deleted files (including in exported Markdown) will stop working.')}</li>
+								<li>{t('For connected R2 buckets, choose below whether Statesu should also delete uploaded images from your buckets. If a bucket cannot be reached, account deletion still completes and you can remove those files directly in R2; unrelated bucket files are never touched.')}</li>
+								<li>{t('This does not remove static pages on your site or third-party copies or caches. Backups may persist according to the operator’s retention policy.')}</li>
 							</ul>
 							<form class="stack" onsubmit={deleteAccount}>
 								<label class="check">
 									<input type="checkbox" bind:checked={deleteCustomBucketMedia} disabled={deletionBusy} />
-									Also delete uploaded images from my connected R2 buckets
+									{t('Also delete uploaded images from my connected R2 buckets')}
 								</label>
-								<label for="deletion-password">Current password</label>
+								<label for="deletion-password">{t('Current password')}</label>
 								<input id="deletion-password" type="password" autocomplete="current-password" bind:value={deletionPassword} required disabled={deletionBusy} />
-								<label for="deletion-confirmation">Type DELETE to confirm</label>
+								<label for="deletion-confirmation">{t('Type DELETE to confirm')}</label>
 								<input id="deletion-confirmation" bind:value={deletionConfirmation} autocomplete="off" spellcheck="false" required disabled={deletionBusy} />
 								<div class="row">
-									<button type="submit" disabled={deletionBusy || !deletionPassword || deletionConfirmation !== 'DELETE'}>Permanently delete account</button>
-									<button type="button" class="link" onclick={resetDeletionForm} disabled={deletionBusy}>Cancel</button>
+									<button type="submit" disabled={deletionBusy || !deletionPassword || deletionConfirmation !== 'DELETE'}>{t('Permanently delete account')}</button>
+									<button type="button" class="link" onclick={resetDeletionForm} disabled={deletionBusy}>{t('Cancel')}</button>
 								</div>
-								{#if deletionError}<p class="error" role="alert">{deletionError}</p>{/if}
+								{#if deletionError}<p class="error" role="alert">{t(deletionError)}</p>{/if}
 							</form>
 						{:else}
-							<div><button type="button" class="secondary" onclick={() => (confirmDeletion = true)}>Review account deletion</button></div>
+							<div><button type="button" class="secondary" onclick={() => (confirmDeletion = true)}>{t('Review account deletion')}</button></div>
 						{/if}
 					</section>
 				</div>
 			{:else}
 				<div class="view">
-					<p>Use tokens with <code>Authorization: Bearer …</code>. Keep them private; browser apps should use session sign-in instead.</p>
+					{#snippet header()}<code>Authorization: Bearer …</code>{/snippet}
+					<p><Message id={'Use tokens with {header}. Keep them private; browser apps should use session sign-in instead.'} parts={{ header }} /></p>
 					{#if freshPat}
-						<p class="ok">Token created. Copy the secret now — it will not be shown again:</p>
+						<p class="ok">{t('Token created. Copy the secret now — it will not be shown again:')}</p>
 						<p><code class="secret">{freshPat.secret}</code></p>
-						<div class="row"><button type="button" onclick={dismissFreshPat}>Done</button></div>
+						<div class="row"><button type="button" onclick={dismissFreshPat}>{t('Done')}</button></div>
 					{/if}
-					{#if patError}<p class="error" role="alert">{patError}</p>{/if}
+					{#if patError}<p class="error" role="alert">{t(patError)}</p>{/if}
 					{#if pats.length === 0}
-						<div class="empty-state"><strong>No API tokens yet</strong><p>Create a token below to connect a CLI tool or script.</p></div>
+						<div class="empty-state"><strong>{t('No API tokens yet')}</strong><p>{t('Create a token below to connect a CLI tool or script.')}</p></div>
 					{:else}
 						<div class="table-scroll">
 							<table>
-								<thead><tr><th scope="col">Name</th><th scope="col">Scopes</th><th scope="col">Created</th><th scope="col">Expires</th><th scope="col">Last used</th><th scope="col">Actions</th></tr></thead>
+								<thead><tr><th scope="col">{t('Name')}</th><th scope="col">{t('Scopes')}</th><th scope="col">{t('Created')}</th><th scope="col">{t('Expires')}</th><th scope="col">{t('Last used')}</th><th scope="col">{t('Actions')}</th></tr></thead>
 								<tbody>
 									{#each pats as pat (pat.id)}
 										<tr>
 											<td>{pat.name}</td>
 											<td><span class="pill">{pat.scopes}</span></td>
 											<td>{formatTimestamp(pat.created_at)}</td>
-											<td>{pat.expires_at === null ? 'Never' : formatTimestamp(pat.expires_at)}</td>
+											<td>{pat.expires_at === null ? t('Never') : formatTimestamp(pat.expires_at)}</td>
 											<td>{formatTimestamp(pat.last_used_at)}</td>
 											<td class="actions">
-												<button type="button" class="link" onclick={() => deletePat(pat)}>{pat.delete_warned ? 'Confirm revocation' : 'Revoke'}</button>
+												<button type="button" class="link" onclick={() => deletePat(pat)}>{pat.delete_warned ? t('Confirm revocation') : t('Revoke')}</button>
 												{#if pat.delete_warned}
-													<button type="button" class="link" onclick={() => { pat.delete_warned = false; patError = ''; }}>Cancel</button>
+													<button type="button" class="link" onclick={() => { pat.delete_warned = false; patError = ''; }}>{t('Cancel')}</button>
 												{/if}
 											</td>
 										</tr>
@@ -1716,26 +1736,26 @@
 						</div>
 					{/if}
 					<section class="panel" aria-labelledby="new-token-heading">
-					<h2 id="new-token-heading">New token</h2>
-					<p>Copy your token when it is created. The secret is only shown once.</p>
+					<h2 id="new-token-heading">{t('New token')}</h2>
+					<p>{t('Copy your token when it is created. The secret is only shown once.')}</p>
 					<form class="stack" onsubmit={createPat}>
-						<label for="pat-name">Name</label>
+						<label for="pat-name">{t('Name')}</label>
 						<input id="pat-name" bind:value={patName} placeholder="ci-script" maxlength="64" required />
 						<label class="check">
 							<input type="checkbox" bind:checked={patNeverExpires} />
-							Never expires
+							{t('Never expires')}
 						</label>
 						{#if patNeverExpires}
-							<p>This token stays valid until revoked. An expiration date is recommended for security.</p>
+							<p>{t('This token stays valid until revoked. An expiration date is recommended for security.')}</p>
 						{:else}
-							<label for="pat-expiry">Expiration date and time (your local time)</label>
+							<label for="pat-expiry">{t('Expiration date and time (your local time)')}</label>
 							<input id="pat-expiry" type="datetime-local" bind:value={patExpiry} required />
 						{/if}
 						<label class="check">
 							<input type="checkbox" bind:checked={patWrite} />
-							Allow writing (create and edit blogs and posts)
+							{t('Allow writing (create and edit blogs and posts)')}
 						</label>
-						<div><button type="submit" disabled={patBusy}>Create token</button></div>
+						<div><button type="submit" disabled={patBusy}>{t('Create token')}</button></div>
 					</form>
 					</section>
 				</div>

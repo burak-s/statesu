@@ -17,6 +17,20 @@ import { demoBlogDev } from '../examples/build-demo-blog.js';
 
 const dashboard = readFileSync(new URL('../src/routes/dashboard/+page.svelte', import.meta.url), 'utf8');
 
+test('translation catalogs cover the same messages and keep ICU argument names', () => {
+	const readCatalog = (locale) => JSON.parse(readFileSync(new URL(`../src/lib/i18n/${locale}.json`, import.meta.url), 'utf8'));
+	const source = readCatalog('en');
+	const args = (message) => [...new Set([...message.matchAll(/\{(\w+)[,}]/g)].map((match) => match[1]))].sort();
+	for (const locale of ['tr', 'de', 'fr', 'it']) {
+		const catalog = readCatalog(locale);
+		assert.deepEqual(Object.keys(catalog).sort(), Object.keys(source).sort(), locale);
+		for (const [id, message] of Object.entries(catalog)) {
+			assert.ok(message.trim(), `${locale}: ${id}`);
+			assert.deepEqual(args(message), args(source[id]), `${locale}: ${id}`);
+		}
+	}
+});
+
 async function deleteDashboardMedia(request, confirmed = true) {
 	const source = dashboard.match(/async function deleteMediaEntry\(mediaEntry\) \{[\s\S]*?\n\t\}/)[0];
 	const run = new Function('request', 'removeMediaImages', 'confirmed', `

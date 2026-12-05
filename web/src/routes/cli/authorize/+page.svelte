@@ -1,6 +1,11 @@
 <script>
 	import { onMount } from 'svelte';
 	import { request } from '#lib/api.js';
+	import Message from '#lib/components/Message.svelte';
+	import LanguageSelect from '#lib/components/LanguageSelect.svelte';
+	import { useI18n } from '#lib/i18n/index.svelte.js';
+
+	const { t } = useI18n();
 
 	let loading = $state(true);
 	let email = $state('');
@@ -59,28 +64,39 @@
 </script>
 
 <svelte:head>
-	<title>Authorize CLI — Statesu</title>
+	<title>{t('Authorize CLI — Statesu')}</title>
 	<meta name="robots" content="noindex, nofollow" />
 	<meta name="referrer" content="no-referrer" />
 </svelte:head>
 
-<section>
-	<h1>Connect Statesu CLI</h1>
+<main class="authorization">
+	<header class="account-header">
+		<a class="brand" href="/">Statesu</a>
+		<LanguageSelect />
+	</header>
+	<h1>{t('Connect Statesu CLI')}</h1>
 	{#if loading}
-		<p>Checking your session…</p>
+		<p>{t('Checking your session…')}</p>
 	{:else}
-		{#if error}<p role="alert">{error}</p>{/if}
+		{#if error}<p role="alert">{t(error)}</p>{/if}
 		{#if authorization}
 			{#if email}
-				<p>Signed in as <strong>{email}</strong>.</p>
-				<p>Allow Statesu CLI to read and manage your blogs and posts? Access stays active until revoked in the dashboard or with <code>stscli logout</code>.</p>
-				<p>Only approve if you just ran <code>stscli login</code> on this computer. Do not approve links sent by someone else.</p>
-				<button onclick={approve} disabled={busy}>{busy ? 'Connecting…' : 'Authorize CLI'}</button>
-				<a href="/dashboard">Cancel</a>
+				{#snippet address()}<strong>{email}</strong>{/snippet}
+				{#snippet logout()}<code>stscli logout</code>{/snippet}
+				{#snippet login()}<code>stscli login</code>{/snippet}
+				<p><Message id={'Signed in as {address}.'} parts={{ address }} /></p>
+				<p><Message id={'Allow Statesu CLI to read and manage your blogs and posts? Access stays active until revoked in the dashboard or with {logout}.'} parts={{ logout }} /></p>
+				<p><Message id={'Only approve if you just ran {login} on this computer. Do not approve links sent by someone else.'} parts={{ login }} /></p>
+				<button onclick={approve} disabled={busy}>{busy ? t('Connecting…') : t('Authorize CLI')}</button>
+				<a href="/dashboard">{t('Cancel')}</a>
 			{:else}
-				<p>Sign in on the website first, then return here to approve CLI access.</p>
-				<a href={signInUrl}>Sign in to continue</a>
+				<p>{t('Sign in on the website first, then return here to approve CLI access.')}</p>
+				<a href={signInUrl}>{t('Sign in to continue')}</a>
 			{/if}
 		{/if}
 	{/if}
-</section>
+</main>
+
+<style>
+	.authorization { padding-block: 40px 80px; max-width: 640px; }
+</style>

@@ -1,5 +1,10 @@
 <script>
 	import { request } from '#lib/api.js';
+	import Message from '#lib/components/Message.svelte';
+	import LanguageSelect from '#lib/components/LanguageSelect.svelte';
+	import { useI18n } from '#lib/i18n/index.svelte.js';
+
+	const { t } = useI18n();
 
 	let stage = $state('working'); // working | verified | failed
 	let detail = $state('');
@@ -34,23 +39,29 @@
 </script>
 
 <svelte:head>
-	<title>Statesu — verify email</title>
+	<title>{t('Statesu — verify email')}</title>
 	<meta name="robots" content="noindex" />
 </svelte:head>
 
-<section class="narrow">
+<main class="narrow">
+	<header class="account-header">
+		<a class="brand" href="/">Statesu</a>
+		<LanguageSelect />
+	</header>
 	{#if stage === 'working'}
-		<h1>Verifying…</h1>
-		<p role="status">Checking the confirmation link.</p>
+		<h1>{t('Verifying…')}</h1>
+		<p role="status">{t('Checking the confirmation link.')}</p>
 	{:else if stage === 'verified'}
-		<h1>Email verified</h1>
-		<p>Your address is confirmed. <a href="/dashboard">Sign in</a> to start publishing.</p>
+		<h1>{t('Email verified')}</h1>
+		{#snippet signIn()}<a href="/dashboard">{t('Sign in')}</a>{/snippet}
+		<p><Message id={'Your address is confirmed. {signIn} to start publishing.'} parts={{ signIn }} /></p>
 	{:else}
-		<h1>Verification failed</h1>
-		<p class="error" role="alert">{detail}</p>
-		<p><a href="/dashboard">Back to the dashboard</a> to sign in or request a new mail.</p>
+		<h1>{t('Verification failed')}</h1>
+		<p class="error" role="alert">{t(detail)}</p>
+		{#snippet dashboard()}<a href="/dashboard">{t('Back to the dashboard')}</a>{/snippet}
+		<p><Message id={'{dashboard} to sign in or request a new mail.'} parts={{ dashboard }} /></p>
 	{/if}
-</section>
+</main>
 
 <style>
 	.narrow { padding-block: 40px 200px; max-width: 640px; margin: 0 auto; }

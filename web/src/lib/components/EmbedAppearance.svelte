@@ -8,6 +8,9 @@
 	import { buildMediaRenderer } from '../../embed/media-renderer.js';
 	import { renderPost } from '../../embed/common.js';
 	import { request } from '#lib/api.js';
+	import { useI18n } from '#lib/i18n/index.svelte.js';
+
+	const { t } = useI18n();
 
 	/**
 	 * `blog` — the selected blog row (its `embed_appearance` seeds the draft);
@@ -129,7 +132,7 @@
 			if (result.ok) {
 				variants = [result.data, ...variants.filter((variant) => variant.id !== result.data.id)];
 				variantName = '';
-				variantNote = `Style “${result.data.name}” saved.`;
+				variantNote = t('Style “{name}” saved.', { name: result.data.name });
 			} else {
 				variantsError = result.error;
 			}
@@ -144,7 +147,7 @@
 	async function applyVariant(variant) {
 		const id = blog?.id;
 		if (!id || saving || variantBusy || jsonError || hasInvalidTokens) return;
-		if (dirty && !window.confirm('Applying a saved style replaces your unsaved changes. Continue?')) return;
+		if (dirty && !window.confirm(t('Applying a saved style replaces your unsaved changes. Continue?'))) return;
 		variantBusy = true;
 		saveError = '';
 		try {
@@ -167,7 +170,7 @@
 	async function deleteVariant(variant) {
 		const id = blog?.id;
 		if (!id || variantBusy) return;
-		if (!window.confirm(`Delete the saved style “${variant.name}”?`)) return;
+		if (!window.confirm(t('Delete the saved style “{name}”?', { name: variant.name }))) return;
 		variantBusy = true;
 		variantsError = '';
 		try {
@@ -320,7 +323,7 @@
 	 *  @param {{ value: any }} preset
 	 */
 	function applyPreset(preset) {
-		if ((dirty || jsonError || hasInvalidTokens) && !window.confirm('Replace your unsaved appearance changes with this preset?')) return;
+		if ((dirty || jsonError || hasInvalidTokens) && !window.confirm(t('Replace your unsaved appearance changes with this preset?'))) return;
 		draft = preset.value ? structuredClone(preset.value) : null;
 		syncJson();
 		saveError = '';
@@ -442,7 +445,7 @@
 		const dark = luminance(String(background));
 		const ratio = (Math.max(light, dark) + 0.05) / (Math.min(light, dark) + 0.05);
 		return ratio < 4.5
-			? `Text and background contrast is ${ratio.toFixed(1)}:1 — below the 4.5:1 accessibility minimum.`
+			? t('Text and background contrast is {ratio}:1 — below the 4.5:1 accessibility minimum.', { ratio: ratio.toFixed(1) })
 			: '';
 	});
 
@@ -561,33 +564,33 @@
 </script>
 
 <div class="appearance">
-	<h2>Embed appearance</h2>
-	<p>Style every post in this blog’s v2 embeds without changing your Markdown files. Blank fields use built-in defaults; website overrides take priority.</p>
+	<h2>{t('Embed appearance')}</h2>
+	<p>{t('Style every post in this blog’s v2 embeds without changing your Markdown files. Blank fields use built-in defaults; website overrides take priority.')}</p>
 
-	<div class="presets" role="group" aria-label="Presets">
+	<div class="presets" role="group" aria-label={t('Presets')}>
 		{#each PRESETS as preset (preset.id)}
 			<button
 				type="button"
 				class="preset"
 				disabled={saving}
-				title={preset.hint}
+				title={t(preset.hint)}
 				onclick={() => applyPreset(preset)}
-			>{preset.label}</button>
+			>{t(preset.label)}</button>
 		{/each}
 	</div>
 
-	<div class="mode-bar" role="group" aria-label="Appearance editor mode">
-		<button type="button" aria-pressed={editorMode === 'fields'} disabled={saving || !!jsonError || hasInvalidTokens} onclick={() => switchMode('fields')}>Fields</button>
+	<div class="mode-bar" role="group" aria-label={t('Appearance editor mode')}>
+		<button type="button" aria-pressed={editorMode === 'fields'} disabled={saving || !!jsonError || hasInvalidTokens} onclick={() => switchMode('fields')}>{t('Fields')}</button>
 		<button type="button" aria-pressed={editorMode === 'json'} disabled={saving || hasInvalidTokens} onclick={() => switchMode('json')}>JSON</button>
-		<a href="/docs/integration" target="_blank" rel="noreferrer">Token reference</a>
+		<a href="/docs/integration" target="_blank" rel="noreferrer">{t('Token reference')}</a>
 	</div>
 	<div class="variants">
-		<h3>Saved styles</h3>
-		<p class="note">Name the styling you see now — preview included — and switch between styles any time. Applying one persists it for every embed; deleting only removes the snapshot.</p>
+		<h3>{t('Saved styles')}</h3>
+		<p class="note">{t('Name the styling you see now — preview included — and switch between styles any time. Applying one persists it for every embed; deleting only removes the snapshot.')}</p>
 		<div class="variant-save">
 			<input
-				aria-label="Style name"
-				placeholder="Style name, e.g. Cozy winter"
+				aria-label={t('Style name')}
+				placeholder={t('Style name, e.g. Cozy winter')}
 				maxlength="64"
 				bind:value={variantName}
 				onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); saveVariant(); } }}
@@ -596,51 +599,51 @@
 				type="button"
 				disabled={variantBusy || saving || !!jsonError || hasInvalidTokens || variantName.trim() === ''}
 				onclick={saveVariant}
-			>{variantBusy ? 'Saving…' : 'Save current as style'}</button>
+			>{variantBusy ? t('Saving…') : t('Save current as style')}</button>
 		</div>
 		{#if variantNote}<p class="ok" role="status">{variantNote}</p>{/if}
-		{#if variantsError}<p class="error" role="alert">{variantsError}</p>{/if}
+		{#if variantsError}<p class="error" role="alert">{t(variantsError)}</p>{/if}
 		{#if variantsLoading}
-			<p class="note">Loading saved styles…</p>
+			<p class="note">{t('Loading saved styles…')}</p>
 		{:else if variants.length === 0}
-			<p class="note">No saved styles yet.</p>
+			<p class="note">{t('No saved styles yet.')}</p>
 		{:else}
 			<ul class="variant-list">
 				{#each variants as variant (variant.id)}
 					<li>
 						<strong>{variant.name}</strong>
-						<button type="button" class="secondary" disabled={variantBusy || saving || !!jsonError || hasInvalidTokens} onclick={() => applyVariant(variant)}>Apply</button>
-						<button type="button" class="secondary" disabled={variantBusy} onclick={() => deleteVariant(variant)}>Delete</button>
+						<button type="button" class="secondary" disabled={variantBusy || saving || !!jsonError || hasInvalidTokens} onclick={() => applyVariant(variant)}>{t('Apply')}</button>
+						<button type="button" class="secondary" disabled={variantBusy} onclick={() => deleteVariant(variant)}>{t('Delete')}</button>
 					</li>
 				{/each}
 			</ul>
 		{/if}
 	</div>
 
-	<div class="mobile-tabs" role="group" aria-label="Appearance workspace">
-		<button type="button" aria-pressed={mobilePanel === 'edit'} onclick={() => mobilePanel = 'edit'}>Edit styles</button>
-		<button type="button" aria-pressed={mobilePanel === 'preview'} onclick={() => mobilePanel = 'preview'}>See preview</button>
+	<div class="mobile-tabs" role="group" aria-label={t('Appearance workspace')}>
+		<button type="button" aria-pressed={mobilePanel === 'edit'} onclick={() => mobilePanel = 'edit'}>{t('Edit styles')}</button>
+		<button type="button" aria-pressed={mobilePanel === 'preview'} onclick={() => mobilePanel = 'preview'}>{t('See preview')}</button>
 	</div>
 	<div class="editor" class:json-mode={editorMode === 'json'} class:show-preview={mobilePanel === 'preview'}>
 		<fieldset class="controls" disabled={saving}>
 			{#if editorMode === 'json'}
-				<label for="appearance-json">Appearance JSON</label>
-				<p class="note" id="json-help">Every supported field is listed with its default already filled in. Change a value to customize it; type the default back to restore it. Keywords name inherited defaults: inherit, revert, currentcolor, transparent and none follow your website or the built-in look and are dropped on save. Ranges are described in Fields and the token reference. This is the same document used by the CLI, without an embed_appearance wrapper. To clear all styling, save null.</p>
+				<label for="appearance-json">{t('Appearance JSON')}</label>
+				<p class="note" id="json-help">{t('Every supported field is listed with its default already filled in. Change a value to customize it; type the default back to restore it. Keywords name inherited defaults: inherit, revert, currentcolor, transparent and none follow your website or the built-in look and are dropped on save. Ranges are described in Fields and the token reference. This is the same document used by the CLI, without an embed_appearance wrapper. To clear all styling, save null.')}</p>
 				<textarea id="appearance-json" aria-describedby="json-help json-feedback" aria-invalid={!!jsonError} spellcheck="false" value={jsonText} oninput={(event) => editJson(event.currentTarget.value)}></textarea>
-				<p id="json-feedback" class:error={!!jsonError} role="status">{jsonError || 'Valid appearance JSON'}</p>
-				<button type="button" class="secondary" disabled={!!jsonError} onclick={() => jsonText = JSON.stringify(appearanceTemplate(draftForWire), null, 2)}>Format JSON</button>
+				<p id="json-feedback" class:error={!!jsonError} role="status">{t(jsonError || 'Valid appearance JSON')}</p>
+				<button type="button" class="secondary" disabled={!!jsonError} onclick={() => jsonText = JSON.stringify(appearanceTemplate(draftForWire), null, 2)}>{t('Format JSON')}</button>
 			{:else}
 				{#each [...new Set(TOKEN_FIELDS.map((field) => field.section))] as section}
 					<details open={section === 'Colors'} ontoggle={(event) => { if (event.currentTarget.open && SECTION_TARGETS[section]) focusSection(section); }}>
-						<summary>{section}</summary>
-						{#if section === 'Typography'}<p class="note">Fonts inherit from your website. No fonts are downloaded.</p>{/if}
+						<summary>{t(section)}</summary>
+						{#if section === 'Typography'}<p class="note">{t('Fonts inherit from your website. No fonts are downloaded.')}</p>{/if}
 						{#each TOKEN_FIELDS.filter((field) => field.section === section) as field (field.key)}
 							<div class="token" class:invalid={invalidToken(field.group, field.key)}>
-								<label for={`appearance-${field.key}`}>{field.label}{field.group === 'markdown' && !field.color && !field.options && field.unit ? ` (${field.unit})` : ''}</label>
+								<label for={`appearance-${field.key}`}>{t(field.label)}{field.group === 'markdown' && !field.color && !field.options && field.unit ? ` (${field.unit})` : ''}</label>
 								{#if field.options}
 									<select id={`appearance-${field.key}`} value={token(field.group, field.key)} onchange={(event) => setToken(field.group, field.key, event.currentTarget.value)}>
-										<option value="">Default</option>
-										{#each field.options as option}<option value={option}>{option}</option>{/each}
+										<option value="">{t('Default')}</option>
+										{#each field.options as option}<option value={option}>{t(option)}</option>{/each}
 									</select>
 								{:else}
 									<input id={`appearance-${field.key}`} type={field.color ? 'text' : 'number'}
@@ -650,13 +653,13 @@
 										oninput={(event) => setToken(field.group, field.key, event.currentTarget.value.trim())} />
 								{/if}
 								{#if field.color}
-									<input type="color" aria-label={`${section}: ${field.label} picker`}
+									<input type="color" aria-label={t('{section}: {field} picker', { section: t(section), field: t(field.label) })}
 										value={/^#[0-9a-f]{6}$/i.test(String(token(field.group, field.key))) ? String(token(field.group, field.key)) : '#888888'}
 										oninput={(event) => pickColor(field.group, field.key, event)} />
 								{/if}
 								<div class="field-help">
-									<span class="note">Default: {defaultHint(field)}</span>
-									<button type="button" class="secondary reset" aria-label={`Reset ${section}: ${field.label}`} disabled={token(field.group, field.key) === ''} onclick={() => setToken(field.group, field.key, '')}>Reset</button>
+									<span class="note">{t('Default: {value}', { value: t(defaultHint(field)) })}</span>
+									<button type="button" class="secondary reset" aria-label={t('Reset {section}: {field}', { section: t(section), field: t(field.label) })} disabled={token(field.group, field.key) === ''} onclick={() => setToken(field.group, field.key, '')}>{t('Reset')}</button>
 								</div>
 							</div>
 						{/each}
@@ -667,33 +670,33 @@
 
 		<div class="preview">
 			<div class="preview-bar">
-				<strong>Preview</strong>
-				<span class="note">{dirty ? 'Unsaved changes' : draft ? 'Saved appearance' : 'Built-in look'}</span>
+				<strong>{t('Preview')}</strong>
+				<span class="note">{dirty ? t('Unsaved changes') : draft ? t('Saved appearance') : t('Built-in look')}</span>
 				<button
 					type="button"
 					class="width-toggle"
 					onclick={() => (previewFeed = !previewFeed)}
-				>{previewFeed ? 'Post' : 'Feed'}</button>
+				>{previewFeed ? t('Post') : t('Feed')}</button>
 				<button type="button" class="width-toggle" onclick={() => (narrowPreview = !narrowPreview)}>
-					{narrowPreview ? 'Desktop' : 'Mobile'}
+					{narrowPreview ? t('Desktop') : t('Mobile')}
 				</button>
 			</div>
-			<label for="appearance-preview-post">Preview content</label>
+			<label for="appearance-preview-post">{t('Preview content')}</label>
 			<select id="appearance-preview-post" bind:value={previewPostId} onchange={() => { previewFeed = false; }}>
-				<option value="">Sample Markdown</option>
-				{#each previewPosts as post (post.id)}<option value={post.id}>{post.title} ({post.status})</option>{/each}
+				<option value="">{t('Sample Markdown')}</option>
+				{#each previewPosts as post (post.id)}<option value={post.id}>{post.title} ({t(post.status)})</option>{/each}
 			</select>
 			{#if previewPage === 0 || previewPosts.length < previewTotal}
-				<button type="button" class="secondary" disabled={postsLoading} onclick={loadPreviewPosts}>{postsLoading ? 'Loading posts…' : previewPage ? 'Load more posts' : 'Load my posts'}</button>
+				<button type="button" class="secondary" disabled={postsLoading} onclick={loadPreviewPosts}>{postsLoading ? t('Loading posts…') : previewPage ? t('Load more posts') : t('Load my posts')}</button>
 			{:else if previewPosts.length === 0}
-				<p class="note">No posts yet. Use the sample to try every Markdown element.</p>
+				<p class="note">{t('No posts yet. Use the sample to try every Markdown element.')}</p>
 			{/if}
-			{#if postsError}<p class="error" role="alert">{postsError}</p>{/if}
-			<p class="note">Open a section to jump to that element, if present. Fonts inherit from this page; your website may use different fonts. Feed mode uses sample announcements.</p>
+			{#if postsError}<p class="error" role="alert">{t(postsError)}</p>{/if}
+			<p class="note">{t('Open a section to jump to that element, if present. Fonts inherit from this page; your website may use different fonts. Feed mode uses sample announcements.')}</p>
 			<!-- The preview is the embed's own renderer and stylesheet inside a
 			     shadow root: it cannot drift from what visitors see. -->
 			<div class="preview-frame" class:narrow={narrowPreview}>
-				<div bind:this={previewHost} class="preview-host"></div>
+				<div bind:this={previewHost} class="preview-host" lang={previewFeed || !previewPostId ? 'en' : undefined}></div>
 			</div>
 		</div>
 	</div>
@@ -702,23 +705,23 @@
 		<p class="warning" role="status">{contrastWarning}</p>
 	{/if}
 	{#if hasInvalidTokens}
-		<p class="warning" role="status">Some values are outside their allowed range — fix them before saving.</p>
+		<p class="warning" role="status">{t('Some values are outside their allowed range — fix them before saving.')}</p>
 	{/if}
 
 	<div class="actions">
 		<button type="button" disabled={saving || hasInvalidTokens || !!jsonError || !dirty} onclick={saveDraft}>
-			{saving ? 'Saving…' : 'Save appearance'}
+			{saving ? t('Saving…') : t('Save appearance')}
 		</button>
-		<button type="button" class="secondary" disabled={saving || !dirty} onclick={discardDraft}>Discard changes</button>
+		<button type="button" class="secondary" disabled={saving || !dirty} onclick={discardDraft}>{t('Discard changes')}</button>
 		{#if dirty}
-			<span class="note">Unsaved changes</span>
+			<span class="note">{t('Unsaved changes')}</span>
 		{/if}
 	</div>
 	{#if savedNote && !dirty}
-		<p class="ok" role="status">Appearance saved. Existing embeds pick it up on their next page load.</p>
+		<p class="ok" role="status">{t('Appearance saved. Existing embeds pick it up on their next page load.')}</p>
 	{/if}
 	{#if saveError}
-		<p class="error" role="alert">{saveError}</p>
+		<p class="error" role="alert">{t(saveError)}</p>
 	{/if}
 </div>
 

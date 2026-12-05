@@ -1,10 +1,14 @@
 <script>
 	import Seo from '#lib/components/Seo.svelte';
+	import LanguageSelect from '#lib/components/LanguageSelect.svelte';
+	import Message from '#lib/components/Message.svelte';
+	import { useI18n } from '#lib/i18n/index.svelte.js';
+	const { t } = useI18n();
 </script>
 
 <Seo
-	title="Add a Markdown Blog to Your Website"
-	description="Add a Markdown blog to your existing website without rebuilding it. Publish from your terminal or dashboard, then display posts with an embed or API."
+	title={t('Add a Markdown Blog to Your Website')}
+	description={t('Add a Markdown blog to your existing website without rebuilding it. Publish from your terminal or dashboard, then display posts with an embed or API.')}
 	path="/"
 />
 
@@ -37,47 +41,51 @@
 
 <header class="header">
 	<a class="brand" href="/">Statesu</a>
-	<nav aria-label="Main navigation">
+	<nav aria-label={t('Main navigation')}>
 		<a href="/docs/cli">CLI</a>
 		<a href="/docs/api">API</a>
-		<a href="/docs/integration">Web integration</a>
-		<a href="/dashboard">Dashboard</a>
+		<a href="/docs/integration">{t('Web integration')}</a>
+		<a href="/dashboard">{t('Dashboard')}</a>
 		<a href="https://github.com/burak-s/statesu" target="_blank" rel="noopener noreferrer">GitHub</a>
+		<LanguageSelect />
 	</nav>
 </header>
 
 <main>
 	<section class="intro">
-		<p class="eyebrow">Your words. Your website.</p>
-		<h1>Add a Markdown blog<br />to your existing website.</h1>
-		<p class="lead">Write in the dashboard or your terminal. Use an embed or the API to display posts without rebuilding your site.</p>
-		<p><a href="/dashboard">Open dashboard →</a></p>
+		<p class="eyebrow">{t('Your words. Your website.')}</p>
+		<h1>{t('Add a Markdown blog to your existing website.')}</h1>
+		<p class="lead">{t('Write in the dashboard or your terminal. Use an embed or the API to display posts without rebuilding your site.')}</p>
+		<p><a href="/dashboard">{t('Open dashboard')} →</a></p>
 	</section>
 
-	<section class="guides" aria-label="Choose your guide">
+	<section class="guides" aria-label={t('Choose your guide')}>
 		<a class="guide" href="/docs/cli">
-			<h2>Write with the CLI <span aria-hidden="true">↗</span></h2>
-			<p>Write in your favorite editor and publish from your terminal. Prefer the browser? Use the dashboard.</p>
+			<h2>{t('Write with the CLI')} <span aria-hidden="true">↗</span></h2>
+			<p>{t('Write in your favorite editor and publish from your terminal. Prefer the browser? Use the dashboard.')}</p>
 		</a>
 		<a class="guide" href="/docs/integration">
-			<h2>Connect your website <span aria-hidden="true">↗</span></h2>
-			<p>Add an embed script to display your posts. Keep your website, its design, and your existing setup.</p>
+			<h2>{t('Connect your website')} <span aria-hidden="true">↗</span></h2>
+			<p>{t('Add an embed script to display your posts. Keep your website, its design, and your existing setup.')}</p>
 		</a>
 		<a class="guide" href="/docs/api">
-			<h2>Build with the API <span aria-hidden="true">↗</span></h2>
-			<p>Fetch posts for your own frontend, or connect your publishing tools and automation.</p>
+			<h2>{t('Build with the API')} <span aria-hidden="true">↗</span></h2>
+			<p>{t('Fetch posts for your own frontend, or connect your publishing tools and automation.')}</p>
 		</a>
 	</section>
 
 	<section>
-		<h2>Publish on your own domain</h2>
-		<p>Use the JavaScript embed for a quick setup. If your posts should show up in search and link previews, <a href="/docs/integration#search">serve each post as HTML with server-side rendering or static export</a>. See what that looks like in the <a href="/demo/blog/" rel="external">static HTML demo blog</a>. Either way, readers stay on your website.</p>
-		<p>Use the hosted dashboard or <a href="https://github.com/burak-s/statesu#docker">self-host the open-source CMS</a> with a Rust binary and SQLite.</p>
+		<h2>{t('Publish on your own domain')}</h2>
+		{#snippet delivery()}<a href="/docs/integration#search">{t('serve each post as HTML with server-side rendering or static export')}</a>{/snippet}
+		{#snippet demo()}<a href="/demo/blog/" rel="external">{t('static HTML demo blog')}</a>{/snippet}
+		{#snippet selfHost()}<a href="https://github.com/burak-s/statesu#docker">{t('self-host the open-source CMS')}</a>{/snippet}
+		<p><Message id={'Use the JavaScript embed for a quick setup. If your posts should show up in search and link previews, {delivery}. See what that looks like in the {demo}. Either way, readers stay on your website.'} parts={{ delivery, demo }} /></p>
+		<p><Message id={'Use the hosted dashboard or {selfHost} with a Rust binary and SQLite.'} parts={{ selfHost }} /></p>
 	</section>
 </main>
 
 <footer>
-	<span>Statesu — your blog, your website.</span>
+	<span>{t('Statesu — your blog, your website.')}</span>
 	<a href="https://github.com/burak-s/statesu" target="_blank" rel="noopener noreferrer">GitHub</a>
 </footer>
 

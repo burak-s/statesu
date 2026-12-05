@@ -88,6 +88,78 @@ async function signIn(page, account) {
 	await expect(page.getByRole('navigation', { name: 'Account', exact: true })).toBeVisible();
 }
 
+test('site languages switch in place and persist across navigation and reloads', async ({ page }) => {
+	await page.goto(`${API}/`);
+	const picker = page.locator('#statesu-language');
+	const html = page.locator('html');
+	await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('combobox', { name: 'Language' })).toBeVisible();
+	await expect(html).toHaveAttribute('lang', 'en');
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Add a Markdown blog to your existing website.');
+
+	for (const [locale, heading] of [
+		['tr', 'Mevcut web sitenize bir Markdown blogu ekleyin.'],
+		['de', 'Ergänzen Sie Ihre Website um einen Markdown-Blog.'],
+		['it', 'Aggiungi un blog Markdown al tuo sito esistente.'],
+		['fr', 'Ajoutez un blog Markdown à votre site existant.']
+	]) {
+		await picker.selectOption(locale);
+		await expect(html).toHaveAttribute('lang', locale);
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText(heading);
+	}
+	await expect(page.getByRole('link', { name: 'blog de démonstration en HTML statique' })).toHaveAttribute('href', '/demo/blog/');
+	await page.getByRole('link', { name: 'Tableau de bord', exact: true }).click();
+	await expect(page.getByRole('heading', { name: 'Bon retour' })).toBeVisible();
+	await page.reload();
+	await expect(page.locator('.account-header').getByRole('combobox', { name: 'Langue' })).toHaveValue('fr');
+	await page.getByLabel('Adresse e-mail', { exact: true }).fill('writer@example.com');
+	await picker.selectOption('de');
+	await expect(page.getByLabel('E-Mail', { exact: true })).toHaveValue('writer@example.com');
+	await picker.selectOption('en');
+	await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+});
+
+test.describe('supported browser language', () => {
+	test.use({ locale: 'de-CH' });
+
+	test('detects the base language but respects an explicit choice after reload', async ({ page }) => {
+		await page.goto(`${API}/`);
+		const picker = page.locator('#statesu-language');
+		await expect(picker).toHaveValue('de');
+		await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText('Ergänzen Sie Ihre Website um einen Markdown-Blog.');
+
+		await picker.selectOption('en');
+		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+		await page.reload();
+		await expect(picker).toBeEnabled();
+		await expect(picker).toHaveValue('en');
+	});
+});
+
+test.describe('unsupported browser language', () => {
+	test.use({ locale: 'es-MX' });
+
+	test('falls back to English', async ({ page }) => {
+		await page.goto(`${API}/`);
+		const picker = page.getByRole('combobox', { name: 'Language' });
+		await expect(picker).toBeEnabled();
+		await expect(picker).toHaveValue('en');
+		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+	});
+});
+
+test('switching language preserves a draft and translates the post count', async ({ page, request, account }) => {
+	await createPost(request, account, 'example');
+	await signIn(page, account);
+	await page.getByRole('button', { name: 'Posts', exact: true }).click();
+	await expect(page.locator('.list-summary')).toHaveText('1 post');
+	await page.getByRole('button', { name: 'New post' }).click();
+	await page.getByLabel('Title', { exact: true }).fill('Unsaved title');
+	await page.locator('.content-header').getByRole('combobox', { name: 'Language' }).selectOption('de');
+	await expect(page.locator('.list-summary')).toHaveText('1 Beitrag');
+	await expect(page.getByLabel('Titel', { exact: true })).toHaveValue('Unsaved title');
+});
+
 test('CLI login signs in on the website, approves access, exchanges PKCE code and logs out', async ({ page, request, account }) => {
 	test.skip(process.platform !== 'linux', 'isolated browser launcher fixture uses xdg-open');
 	const directory = await mkdtemp(join(tmpdir(), 'stscli-browser-'));

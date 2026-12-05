@@ -1,8 +1,11 @@
 <script>
+	import { useI18n } from '#lib/i18n/index.svelte.js';
+
 	let { title, description, path, type = 'website' } = $props();
+	const { t } = useI18n();
 	const site = 'https://statesu.com';
 	const image = `${site}/social-card.png`;
-	const imageAlt = 'Statesu: A Markdown blog for your existing website.';
+	const imageAlt = $derived(t('Statesu: A Markdown blog for your existing website.'));
 	const url = $derived(`${site}${path}`);
 	const pageTitle = $derived(`${title} | Statesu`);
 </script>
