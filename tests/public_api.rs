@@ -490,17 +490,14 @@ async fn public_reads_use_the_general_rate_limiter() {
 }
 
 #[tokio::test]
-async fn public_responses_are_cacheable_but_nosniffed() {
+async fn public_responses_require_revalidation_and_are_nosniffed() {
     let app = TestApp::new().await;
     seeded_blog_with_published_post(&app).await;
     let response = app
         .send(common::empty(Method::GET, "/public/blogs/public-blog"))
         .await;
     assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
-    assert_eq!(
-        response.header("cache-control"),
-        Some("public, max-age=60, stale-while-revalidate=300")
-    );
+    assert_eq!(response.header("cache-control"), Some("public, no-cache"));
     let etag = response.header("etag").expect("weak etag").to_owned();
     assert!(etag.starts_with("W/\""));
 
@@ -518,6 +515,7 @@ async fn public_responses_are_cacheable_but_nosniffed() {
     assert_eq!(cached.status, StatusCode::NOT_MODIFIED);
     assert!(cached.body.is_empty());
     assert_eq!(cached.header("etag"), Some(etag.as_str()));
+    assert_eq!(cached.header("cache-control"), Some("public, no-cache"));
 
     // Authorization headers still force no-store even on public delivery routes.
     let authed = app
@@ -763,10 +761,7 @@ async fn public_json_enriches_posts_with_sanitized_html_excerpt_cover_and_etag()
         .await;
     assert_eq!(single.status, StatusCode::OK, "{}", single.text());
     let etag = single.header("etag").expect("post etag").to_owned();
-    assert_eq!(
-        single.header("cache-control"),
-        Some("public, max-age=60, stale-while-revalidate=300")
-    );
+    assert_eq!(single.header("cache-control"), Some("public, no-cache"));
     let body = single.json();
     let html = body["content_html"].as_str().expect("content_html");
     assert!(html.contains("<strong>reader</strong>"));
@@ -796,6 +791,7 @@ async fn public_json_enriches_posts_with_sanitized_html_excerpt_cover_and_etag()
         .send(common::empty(Method::GET, "/public/blogs/rich/posts"))
         .await;
     assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.header("cache-control"), Some("public, no-cache"));
     let list_item = &list.json()["items"][0];
     assert!(list_item.get("content_html").is_none());
     assert_eq!(list_item["excerpt"], "Welcome reader docs.");
@@ -1006,6 +1002,7 @@ async fn ssr_pages_serve_index_posts_sitemap_404s_and_strict_security_headers() 
         )
         .await;
     assert_eq!(post.status, StatusCode::OK, "{}", post.text());
+    assert_eq!(post.header("cache-control"), Some("public, no-cache"));
     let post_etag = post.header("etag").expect("post etag").to_owned();
     let post_html = post.text();
     assert!(post_html.contains("<link rel=\"canonical\" href=\"https://burakselcuk.me/statesu\">"));
@@ -1032,6 +1029,7 @@ async fn ssr_pages_serve_index_posts_sitemap_404s_and_strict_security_headers() 
         .await;
     assert_eq!(not_mod.status, StatusCode::NOT_MODIFIED);
     assert!(not_mod.body.is_empty());
+    assert_eq!(not_mod.header("cache-control"), Some("public, no-cache"));
 
     let head = app
         .send(common::empty(

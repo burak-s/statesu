@@ -7,9 +7,9 @@ use sha2::{Digest, Sha256};
 
 use crate::render::RENDERER_VERSION;
 
-/// Public delivery cache policy: short fresh window with stale-while-revalidate
-/// so publishes/edits appear quickly while CDNs and reverse proxies stay fast.
-pub const PUBLIC_CACHE_CONTROL: &str = "public, max-age=60, stale-while-revalidate=300";
+/// Public responses can be stored, but must be revalidated before reuse so
+/// they reflect withdrawals, deletions, and changes to appearance or origins.
+pub const PUBLIC_CACHE_CONTROL: &str = "public, no-cache";
 
 /// Incremental weak-ETag builder backed by SHA-256 and seeded with
 /// [`RENDERER_VERSION`].

@@ -36,7 +36,7 @@ const API = 'https://statesu.com/public/blogs/writing-desk';
 
 async function getPost(slug: string) {
   const res = await fetch(\`\${API}/posts/\${encodeURIComponent(slug)}\`, {
-    next: { revalidate: 60 }
+    cache: 'no-store'
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error('Failed to load post');
@@ -73,7 +73,7 @@ const res = await fetch(
 );
 if (res.status === 404) return new Response('Not Found', { status: 404 });
 const post = await res.json();
-Astro.response.headers.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+Astro.response.headers.set('Cache-Control', 'no-store');
 ---
 <article>
   <h1>{post.title}</h1>
@@ -116,7 +116,7 @@ export async function load({ params, fetch, setHeaders }) {
     \`https://statesu.com/public/blogs/writing-desk/posts/\${encodeURIComponent(params.slug)}\`
   );
   if (res.status === 404) error(404, 'Not found');
-  setHeaders({ 'cache-control': 'public, max-age=60, stale-while-revalidate=300' });
+  setHeaders({ 'cache-control': 'no-store' });
   return { post: await res.json() };
 }
 // ${t('integration.svelteViewComment')}: <h1>{data.post.title}</h1> {@html data.post.content_html}`);
@@ -195,7 +195,7 @@ handle @statesu_pages {
 	<h2>{t('integration.frameworkHeading')}</h2>
 	<p><Message id="integration.frameworkIntro" codes={{
 		parser: 'pulldown-cmark', sanitizer: 'ammonia', html: 'content_html', excerpt: 'excerpt', cover: 'cover_image',
-		variants: 'srcset', endpoint: `${postList}/{slug}`, etag: 'ETag', cache: 'Cache-Control: public, max-age=60, stale-while-revalidate=300'
+		variants: 'srcset', endpoint: `${postList}/{slug}`, etag: 'ETag', cache: 'Cache-Control: public, no-cache'
 	}} /></p>
 
 	<h3>Next.js (App Router)</h3>

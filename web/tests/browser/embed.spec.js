@@ -1152,6 +1152,9 @@ test('drafts, withdrawn and deleted posts stay private and foreign mutations are
 	await page.reload();
 	await expect(page.getByRole('status')).toHaveText('No published post at this address.');
 	await patchPost(request, account, post, { status: 'published' });
+	// Load the republished post before deleting so this also tests a warm cache.
+	await page.reload();
+	await expect(page.locator('.statesu-title')).toHaveText('Post lifecycle');
 	expect((await request.delete(`${API}/blogs/${account.blog.id}/posts/${post.id}`, { headers: account.headers })).status()).toBe(204);
 	expect((await request.get(publicUrl)).status()).toBe(404);
 	await page.reload();

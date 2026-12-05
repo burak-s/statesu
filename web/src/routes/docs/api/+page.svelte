@@ -140,7 +140,7 @@ curl --fail-with-body -sS "$API/blogs/BLOG_ID/media" \\
 	</div>
 	<Terminal code={'curl --fail-with-body -sS \\\n  https://statesu.com/public/blogs/writing-desk/posts/hello-world'} {exampleLabel} />
 	<p><Message id="api.publicCaching" codes={{
-		etag: 'ETag', conditional: 'If-None-Match', unchanged: '304 Not Modified', cache: 'Cache-Control: public, max-age=60, stale-while-revalidate=300'
+		etag: 'ETag', conditional: 'If-None-Match', unchanged: '304 Not Modified', cache: 'Cache-Control: public, no-cache'
 	}} /></p>
 	<p><Message id="api.publicFields" codes={{
 		html: 'content_html', excerpt: 'excerpt', cover: 'cover_image', markdown: 'content_markdown', media: 'media', query: '?include=html', appearance: 'embed_appearance'
